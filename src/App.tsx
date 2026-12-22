@@ -349,7 +349,7 @@ export default function App() {
   }, []);
 
   const handleDesktopTvAction = useCallback(
-    (action: 'back' | 'forward' | 'reload' | 'theater' | 'mute' | 'adblock' | 'fullscreen' | 'close') => {
+    (action: 'back' | 'forward' | 'reload' | 'theater' | 'mute' | 'adblock' | 'fullscreen' | 'open-app' | 'close') => {
       const bridge = getKinoDesktop();
       if (!bridge) return;
       if (action === 'back') bridge.goBack();
@@ -359,9 +359,12 @@ export default function App() {
       if (action === 'mute') bridge.toggleMute?.();
       if (action === 'adblock') bridge.toggleAdBlock?.();
       if (action === 'fullscreen') bridge.toggleFullscreen?.();
+      if (action === 'open-app' && desktopTvState.url) {
+        void bridge.openTvAppWindow?.(desktopTvState.url);
+      }
       if (action === 'close') bridge.closeTvView();
     },
-    [],
+    [desktopTvState.url],
   );
 
   const recordDirectoryItem = useCallback(

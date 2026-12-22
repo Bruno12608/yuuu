@@ -1,6 +1,7 @@
 import {
   ArrowLeft,
   ArrowRight,
+  ExternalLink,
   Maximize,
   Maximize2,
   Minimize,
@@ -27,7 +28,7 @@ interface TopBarProps {
   solid?: boolean;
   desktopTvState?: DesktopTvState;
   onDesktopTvAction?: (
-    action: 'back' | 'forward' | 'reload' | 'theater' | 'mute' | 'adblock' | 'fullscreen' | 'close',
+    action: 'back' | 'forward' | 'reload' | 'theater' | 'mute' | 'adblock' | 'fullscreen' | 'open-app' | 'close',
   ) => void;
 }
 
@@ -206,6 +207,15 @@ export function TopBar({
                     <span>Full Page</span>
                   </>
                 )}
+              </button>
+              <button
+                type="button"
+                onClick={() => onDesktopTvAction('open-app')}
+                aria-label="Open in Chrome app window (Widevine DRM)"
+                title="If you see DRM error 1002.6001/6007, open in frameless Chrome/Brave/Edge app window (keeps your login)"
+                className="w-7 h-7 rounded-full hover:bg-white/[0.12] flex items-center justify-center text-[#F5F6F8] transition-colors cursor-pointer"
+              >
+                <ExternalLink className="w-3.5 h-3.5" aria-hidden="true" />
               </button>
               <button
                 type="button"

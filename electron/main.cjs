@@ -111,11 +111,35 @@ function isBlockedAdUrl(rawUrl) {
   }
 }
 
+const TRUSTED_BROADCASTER_HOSTS = [
+  'vrt.be',
+  'vtmgo.be',
+  'play.tv',
+  'goplay.be',
+  'playmedia.be',
+  'npo.nl',
+  'dpgmedia.be',
+  'dpgmedia.nl',
+];
+
+function isTrustedBroadcasterOrigin(rawUrl) {
+  if (!rawUrl) return false;
+  try {
+    const host = new URL(rawUrl).hostname.toLowerCase();
+    return TRUSTED_BROADCASTER_HOSTS.some((d) => host === d || host.endsWith(`.${d}`));
+  } catch {
+    return false;
+  }
+}
+
 function attachAdBlocker(targetSession, isEnabled) {
   if (!targetSession || targetSession.__kinoAdBlockAttached) return;
   targetSession.__kinoAdBlockAttached = true;
   targetSession.webRequest.onBeforeRequest({ urls: ['*://*/*'] }, (details, callback) => {
-    if (isEnabled() && isBlockedAdUrl(details.url)) {
+    // Keep full ad/popunder blocking on sports & third-party players,
+    // but avoid breaking DRM / pre-roll handshakes on official Belgian broadcasters.
+    const referrerUrl = details.referrer || details.initiator || '';
+    if (isEnabled() && !isTrustedBroadcasterOrigin(referrerUrl) && isBlockedAdUrl(details.url)) {
       callback({ cancel: true });
       return;
     }
