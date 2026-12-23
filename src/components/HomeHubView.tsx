@@ -1,4 +1,5 @@
-import { ChevronRight, Play, X } from 'lucide-react';
+import { ChevronLeft, ChevronRight, Play, X } from 'lucide-react';
+import { AnimatePresence, motion, useReducedMotion } from 'motion/react';
 import { useEffect, useMemo, useState } from 'react';
 import { ChannelLogo } from '@/src/components/ChannelLogo';
 import { MediaImage } from '@/src/components/MediaImage';
@@ -13,12 +14,14 @@ import {
   LIVE_TV_CHANNELS,
   resolveTvLogo,
 } from '@/src/data/tvChannels';
+import type { EveryoneWatchingEntry } from '@/src/hooks/useLibrary';
 import { fetchSportsDirectory } from '@/src/lib/api';
 import { getKinoDesktop } from '@/src/lib/desktop';
 import { formatEpisodeLabel, formatKindLabel, formatTimecode } from '@/src/lib/format';
 import type {
   MediaItem,
   NavSection,
+  ProfileId,
   RecentSportsEntry,
   RecentTvEntry,
   SportsDirectoryItem,
@@ -28,12 +31,14 @@ import type {
 interface HomeHubViewProps {
   activeProfileName: string;
   continueWatching: WatchProgressEntry[];
+  everyoneWatching?: EveryoneWatchingEntry[];
   watchlist: MediaItem[];
   recentSports: RecentSportsEntry[];
   recentTv: RecentTvEntry[];
   onNavigate: (section: NavSection, initialKind?: 'all' | 'movie' | 'tv') => void;
   onResumeEntry: (entry: WatchProgressEntry) => void;
   onRemoveProgress: (key: string) => void;
+  onRemoveProfileProgress?: (profileId: ProfileId, key: string) => void;
   onPlayMedia: (item: MediaItem) => void;
   onSelectMedia: (item: MediaItem) => void;
   onOpenRecentSports: (entry: RecentSportsEntry) => void;
@@ -147,12 +152,14 @@ function SportMiniThumb({ entry }: { entry: RecentSportsEntry }) {
 export function HomeHubView({
   activeProfileName,
   continueWatching,
+  everyoneWatching,
   watchlist,
   recentSports,
   recentTv,
   onNavigate,
   onResumeEntry,
   onRemoveProgress,
+  onRemoveProfileProgress,
   onPlayMedia,
   onSelectMedia,
   onOpenRecentSports,
@@ -164,6 +171,10 @@ export function HomeHubView({
   const [now, setNow] = useState(() => new Date());
   const [liveSports, setLiveSports] = useState<SportsDirectoryItem[]>([]);
   const [sportsLoaded, setSportsLoaded] = useState(false);
+  const [mediaSlideIdx, setMediaSlideIdx] = useState(0);
+  const [mediaDirection, setMediaDirection] = useState<1 | -1>(1);
+  const [mediaPaused, setMediaPaused] = useState(false);
+  const prefersReducedMotion = useReducedMotion();
   const desktopBridge = getKinoDesktop();
 
   useEffect(() => {
@@ -317,17 +328,67 @@ export function HomeHubView({
   const secondarySports = recentSports.slice(1, 4);
   const fallbackLiveSports = !featuredSport ? liveSports.slice(0, 3) : [];
 
-  const mediaEntries = useMemo(
-    () => [...showEntries, ...movieEntries].sort((a, b) => b.updatedAt - a.updatedAt),
-    [showEntries, movieEntries],
-  );
+  const mediaEntries = useMemo<EveryoneWatchingEntry[]>(() => {
+    if (everyoneWatching && everyoneWatching.length > 0) {
+      return everyoneWatching;
+    }
+    return [...showEntries, ...movieEntries]
+      .sort((a, b) => b.updatedAt - a.updatedAt)
+      .map((entry) => ({
+        ...entry,
+        profileId: 'bruno',
+        profileName: activeProfileName,
+        profileInitials: activeProfileName.slice(0, 1).toUpperCase() || '?',
+        profileTone: ['#EF4444', '#991B1B'] as [string, string],
+      }));
+  }, [everyoneWatching, showEntries, movieEntries, activeProfileName]);
+
   const savedMedia = useMemo(
     () => [...savedShows, ...savedMovies],
     [savedShows, savedMovies],
   );
 
-  const featuredMedia = mediaEntries[0] ?? null;
-  const secondaryMedia = mediaEntries.slice(1, 5);
+  // Auto-swipe everyone watching every 4.8s unless hovered/focused or reduced motion is requested
+  useEffect(() => {
+    if (mediaEntries.length <= 1 || mediaPaused || prefersReducedMotion) return;
+    const id = window.setInterval(() => {
+      setMediaDirection(1);
+      setMediaSlideIdx((prev) => (prev + 1) % mediaEntries.length);
+    }, 4800);
+    return () => window.clearInterval(id);
+  }, [mediaEntries.length, mediaPaused, prefersReducedMotion]);
+
+  const safeSlideIdx = mediaEntries.length > 0 ? mediaSlideIdx % mediaEntries.length : 0;
+  const featuredMedia = mediaEntries[safeSlideIdx] ?? null;
+
+  const secondaryMedia = useMemo(() => {
+    if (mediaEntries.length <= 1) return [];
+    const rotated: EveryoneWatchingEntry[] = [];
+    for (let offset = 1; offset < mediaEntries.length && rotated.length < 4; offset += 1) {
+      rotated.push(mediaEntries[(safeSlideIdx + offset) % mediaEntries.length]);
+    }
+    return rotated;
+  }, [mediaEntries, safeSlideIdx]);
+
+  const activeWatcherCount = useMemo(() => {
+    const names = new Set(mediaEntries.map((e) => e.profileName));
+    return names.size;
+  }, [mediaEntries]);
+
+  const handleStepSlide = (delta: 1 | -1) => {
+    if (mediaEntries.length <= 1) return;
+    setMediaDirection(delta);
+    setMediaSlideIdx((prev) => (prev + delta + mediaEntries.length) % mediaEntries.length);
+  };
+
+  const handleRemoveEntry = (entry: EveryoneWatchingEntry) => {
+    if (onRemoveProfileProgress) {
+      onRemoveProfileProgress(entry.profileId, entry.key);
+    } else {
+      onRemoveProgress(entry.key);
+    }
+  };
+
   const extraSavedMedia = featuredMedia ? [] : savedMedia.slice(0, 5);
 
   const featuredTv = recentTv[0] ?? null;
@@ -390,9 +451,8 @@ export function HomeHubView({
                 Movies &amp; TV Shows
               </h2>
               <span className="text-xs text-[#727A8A] truncate tabular-nums">
-                {activeProfileName} ·{' '}
                 {mediaEntries.length > 0
-                  ? `${mediaEntries.length} watching`
+                  ? `${activeWatcherCount > 1 ? 'Everyone' : activeProfileName} · ${mediaEntries.length} watching`
                   : extraSavedMedia.length > 0
                     ? `${savedMedia.length} saved`
                     : 'None in progress'}
@@ -428,107 +488,216 @@ export function HomeHubView({
           </div>
 
           {featuredMedia ? (
-            <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-stretch">
-              <article
-                role="button"
-                tabIndex={0}
-                onClick={() => onResumeEntry(featuredMedia)}
-                onKeyDown={(e) => {
-                  if (e.key === 'Enter' || e.key === ' ') {
-                    e.preventDefault();
-                    onResumeEntry(featuredMedia);
-                  }
-                }}
-                className={`group/feat kino-tile relative min-h-[220px] sm:min-h-[250px] rounded-xl overflow-hidden bg-[#11141C] cursor-pointer ${
+            <div
+              className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-stretch"
+              onMouseEnter={() => setMediaPaused(true)}
+              onMouseLeave={() => setMediaPaused(false)}
+              onFocusCapture={() => setMediaPaused(true)}
+              onBlurCapture={() => setMediaPaused(false)}
+            >
+              <div
+                className={`relative min-h-[228px] sm:min-h-[264px] rounded-xl overflow-hidden bg-[#11141C] ${
                   secondaryMedia.length > 0 ? 'lg:col-span-7' : 'lg:col-span-12'
                 }`}
               >
-                <BlurVignette radius="12px" inset="8px" transitionLength="36px" blur="6px" className="w-full h-full">
-                <MediaImage
-                  item={entryToMediaItem(featuredMedia)}
-                  variant="backdrop"
-                  className="w-full h-full"
-                />
-                <BlurVignetteOverlay />
-                </BlurVignette>
-                <div
-                  aria-hidden="true"
-                  className="absolute inset-0 bg-gradient-to-t from-[#050608]/95 via-[#050608]/38 to-[#050608]/35"
-                />
-                <div className="absolute inset-x-4 top-4 flex items-center justify-between gap-2 text-xs">
-                  <span className="text-white/85 font-medium">
-                    {featuredMedia.kind === 'movie'
-                      ? `Film · ${featuredMedia.year}`
-                      : `${formatKindLabel(featuredMedia.kind)} · ${formatEpisodeLabel(featuredMedia.kind, featuredMedia.season, featuredMedia.episode)}`}
-                  </span>
-                  <button
-                    type="button"
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      onRemoveProgress(featuredMedia.key);
+                <AnimatePresence mode="wait" initial={false} custom={mediaDirection}>
+                  <motion.article
+                    key={`${featuredMedia.profileId}-${featuredMedia.key}`}
+                    custom={mediaDirection}
+                    role="button"
+                    tabIndex={0}
+                    onClick={() => onResumeEntry(featuredMedia)}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter' || e.key === ' ') {
+                        e.preventDefault();
+                        onResumeEntry(featuredMedia);
+                      } else if (e.key === 'ArrowRight') {
+                        e.preventDefault();
+                        handleStepSlide(1);
+                      } else if (e.key === 'ArrowLeft') {
+                        e.preventDefault();
+                        handleStepSlide(-1);
+                      }
                     }}
-                    aria-label={`Remove ${featuredMedia.title} from summary`}
-                    className="w-7 h-7 rounded-full bg-black/55 hover:bg-black/85 text-white/75 hover:text-white flex items-center justify-center transition-colors cursor-pointer"
+                    initial={prefersReducedMotion ? { opacity: 0 } : { opacity: 0, x: mediaDirection * 32 }}
+                    animate={{ opacity: 1, x: 0 }}
+                    exit={prefersReducedMotion ? { opacity: 0 } : { opacity: 0, x: mediaDirection * -32 }}
+                    transition={{ duration: 0.34, ease: [0.22, 1, 0.36, 1] }}
+                    className="group/feat kino-tile absolute inset-0 cursor-pointer"
                   >
-                    <X className="w-3.5 h-3.5" aria-hidden="true" />
-                  </button>
-                </div>
-
-                <div className="absolute inset-x-4 bottom-4 space-y-2.5">
-                  <div className="flex items-end justify-between gap-4">
-                    <div className="min-w-0 space-y-0.5">
-                      <h3 className="font-display text-xl md:text-2xl font-semibold text-[#F5F6F8] leading-snug truncate">
-                        {featuredMedia.title}
-                      </h3>
-                      <p className="text-xs text-white/70 truncate font-mono">
-                        {featuredMedia.completed
-                          ? featuredMedia.kind === 'movie'
-                            ? 'Finished'
-                            : 'Finished episode'
-                          : `Paused at ${formatTimecode(featuredMedia.position)}`}
-                        {featuredMedia.episodeTitle ? ` · ${featuredMedia.episodeTitle}` : ''}
-                      </p>
-                    </div>
-                    <span className="kino-btn-primary w-10 h-10 rounded-full flex items-center justify-center shrink-0 group-hover/feat:scale-105 transition-transform">
-                      <Play className="w-4 h-4 fill-current ml-0.5" aria-hidden="true" />
-                    </span>
-                  </div>
-                  <div className="h-1 w-full rounded-full bg-white/20 overflow-hidden shadow-[inset_0_1px_2px_rgba(0,0,0,0.4)]">
+                    <BlurVignette radius="12px" inset="8px" transitionLength="36px" blur="6px" className="w-full h-full">
+                      <MediaImage
+                        item={entryToMediaItem(featuredMedia)}
+                        variant="backdrop"
+                        className="w-full h-full"
+                      />
+                      <BlurVignetteOverlay />
+                    </BlurVignette>
                     <div
-                      className="h-full w-full bg-gradient-to-r from-[#CFD7E4] to-white origin-left shadow-[0_0_8px_rgba(255,255,255,0.45)]"
-                      style={{ transform: `scaleX(${progressRatio(featuredMedia)})` }}
+                      aria-hidden="true"
+                      className="absolute inset-0 bg-gradient-to-t from-[#050608]/95 via-[#050608]/38 to-[#050608]/40"
                     />
-                  </div>
-                </div>
-              </article>
+                    <div className="absolute inset-x-4 top-4 flex items-center justify-between gap-2 text-xs z-10">
+                      <div className="flex items-center gap-2 min-w-0">
+                        <span className="inline-flex items-center gap-1.5 pl-1 pr-2.5 py-0.5 rounded-full bg-black/60 backdrop-blur-md border border-white/[0.14] text-white font-medium shrink-0">
+                          <span
+                            className="w-5 h-5 rounded-full flex items-center justify-center text-[10px] font-bold text-white overflow-hidden shrink-0"
+                            style={{
+                              background: `linear-gradient(145deg, ${featuredMedia.profileTone[0]} 0%, ${featuredMedia.profileTone[1]} 100%)`,
+                            }}
+                          >
+                            {featuredMedia.profileAvatarUrl ? (
+                              <img
+                                src={featuredMedia.profileAvatarUrl}
+                                alt=""
+                                className="w-full h-full object-cover"
+                              />
+                            ) : (
+                              featuredMedia.profileInitials
+                            )}
+                          </span>
+                          <span className="truncate max-w-[110px]">{featuredMedia.profileName}</span>
+                        </span>
+                        <span className="text-white/80 font-medium truncate">
+                          {featuredMedia.kind === 'movie'
+                            ? `Film · ${featuredMedia.year}`
+                            : `${formatKindLabel(featuredMedia.kind)} · ${formatEpisodeLabel(featuredMedia.kind, featuredMedia.season, featuredMedia.episode)}`}
+                        </span>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          handleRemoveEntry(featuredMedia);
+                        }}
+                        aria-label={`Remove ${featuredMedia.title} from ${featuredMedia.profileName}`}
+                        className="w-7 h-7 rounded-full bg-black/55 hover:bg-black/85 text-white/75 hover:text-white flex items-center justify-center transition-colors cursor-pointer shrink-0"
+                      >
+                        <X className="w-3.5 h-3.5" aria-hidden="true" />
+                      </button>
+                    </div>
+
+                    <div className="absolute inset-x-4 bottom-4 space-y-2.5 z-10">
+                      <div className="flex items-end justify-between gap-4">
+                        <div className="min-w-0 space-y-0.5">
+                          <h3 className="font-display text-xl md:text-2xl font-semibold text-[#F5F6F8] leading-snug truncate">
+                            {featuredMedia.title}
+                          </h3>
+                          <p className="text-xs text-white/70 truncate font-mono">
+                            {featuredMedia.completed
+                              ? featuredMedia.kind === 'movie'
+                                ? 'Finished'
+                                : 'Finished episode'
+                              : `Paused at ${formatTimecode(featuredMedia.position)}`}
+                            {featuredMedia.episodeTitle ? ` · ${featuredMedia.episodeTitle}` : ''}
+                          </p>
+                        </div>
+                        <span className="kino-btn-primary w-10 h-10 rounded-full flex items-center justify-center shrink-0 group-hover/feat:scale-105 transition-transform">
+                          <Play className="w-4 h-4 fill-current ml-0.5" aria-hidden="true" />
+                        </span>
+                      </div>
+                      <div className="h-1 w-full rounded-full bg-white/20 overflow-hidden shadow-[inset_0_1px_2px_rgba(0,0,0,0.4)]">
+                        <div
+                          className="h-full w-full bg-gradient-to-r from-[#CFD7E4] to-white origin-left shadow-[0_0_8px_rgba(255,255,255,0.45)]"
+                          style={{ transform: `scaleX(${progressRatio(featuredMedia)})` }}
+                        />
+                      </div>
+
+                      {mediaEntries.length > 1 && (
+                        <div className="flex items-center justify-between gap-3 pt-0.5">
+                          <div className="flex items-center gap-1.5 overflow-hidden">
+                            {mediaEntries.slice(0, 10).map((item, idx) => {
+                              const active = idx === safeSlideIdx;
+                              return (
+                                <button
+                                  key={`${item.profileId}-${item.key}`}
+                                  type="button"
+                                  aria-label={`Show ${item.profileName}'s ${item.title}`}
+                                  aria-current={active ? 'true' : undefined}
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    setMediaDirection(idx >= safeSlideIdx ? 1 : -1);
+                                    setMediaSlideIdx(idx);
+                                  }}
+                                  className={`h-1.5 rounded-full transition-all duration-300 cursor-pointer ${
+                                    active ? 'w-6 bg-white' : 'w-1.5 bg-white/35 hover:bg-white/65'
+                                  }`}
+                                />
+                              );
+                            })}
+                          </div>
+                          <div className="flex items-center gap-1 shrink-0">
+                            <button
+                              type="button"
+                              aria-label="Previous household watch item"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                handleStepSlide(-1);
+                              }}
+                              className="w-6 h-6 rounded-full bg-black/55 hover:bg-black/85 border border-white/15 text-white/85 hover:text-white flex items-center justify-center transition-colors cursor-pointer"
+                            >
+                              <ChevronLeft className="w-3.5 h-3.5" aria-hidden="true" />
+                            </button>
+                            <button
+                              type="button"
+                              aria-label="Next household watch item"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                handleStepSlide(1);
+                              }}
+                              className="w-6 h-6 rounded-full bg-black/55 hover:bg-black/85 border border-white/15 text-white/85 hover:text-white flex items-center justify-center transition-colors cursor-pointer"
+                            >
+                              <ChevronRight className="w-3.5 h-3.5" aria-hidden="true" />
+                            </button>
+                          </div>
+                        </div>
+                      )}
+                    </div>
+                  </motion.article>
+                </AnimatePresence>
+              </div>
 
               {secondaryMedia.length > 0 && (
                 <ul className="lg:col-span-5 divide-y divide-white/[0.06] flex flex-col justify-center">
                   {secondaryMedia.map((entry) => (
                     <li
-                      key={entry.key}
-                      className="flex items-center justify-between gap-3 px-2 py-2.5 rounded-lg hover:bg-white/[0.03] transition-colors group/row"
+                      key={`${entry.profileId}-${entry.key}`}
+                      className="flex items-center justify-between gap-3 px-2 py-2.5 rounded-lg hover:bg-white/[0.04] transition-colors group/row"
                     >
                       <button
                         type="button"
                         onClick={() => onResumeEntry(entry)}
                         className="flex items-center gap-3 min-w-0 flex-1 text-left cursor-pointer"
                       >
-                        <div className="w-16 h-10 rounded-md overflow-hidden shrink-0 ring-1 ring-white/[0.08]">
+                        <div className="relative w-16 h-10 rounded-md overflow-hidden shrink-0 ring-1 ring-white/[0.08]">
                           <MediaImage
                             item={entryToMediaItem(entry)}
                             variant="backdrop"
                             className="w-full h-full"
                             fetchRemote={false}
                           />
+                          <span
+                            className="absolute bottom-1 left-1 w-4 h-4 rounded-full flex items-center justify-center text-[8px] font-bold text-white ring-1 ring-black/60 shadow-sm overflow-hidden"
+                            style={{
+                              background: `linear-gradient(145deg, ${entry.profileTone[0]} 0%, ${entry.profileTone[1]} 100%)`,
+                            }}
+                            title={entry.profileName}
+                          >
+                            {entry.profileAvatarUrl ? (
+                              <img src={entry.profileAvatarUrl} alt="" className="w-full h-full object-cover" />
+                            ) : (
+                              entry.profileInitials
+                            )}
+                          </span>
                         </div>
                         <div className="min-w-0">
                           <div className="text-sm font-medium text-[#F5F6F8] truncate">
                             {entry.title}
                           </div>
-                          <div className="text-xs text-[#727A8A] truncate font-mono">
+                          <div className="text-xs text-[#7C8596] truncate font-mono">
+                            <span className="text-[#C5CBD6] font-sans font-medium">{entry.profileName}</span> ·{' '}
                             {entry.kind === 'movie'
-                              ? `Film · ${entry.year}`
+                              ? `Film`
                               : formatEpisodeLabel(entry.kind, entry.season, entry.episode)}{' '}
                             · {entry.completed ? 'Watched' : formatTimecode(entry.position)}
                           </div>
@@ -536,8 +705,8 @@ export function HomeHubView({
                       </button>
                       <button
                         type="button"
-                        onClick={() => onRemoveProgress(entry.key)}
-                        aria-label={`Remove ${entry.title}`}
+                        onClick={() => handleRemoveEntry(entry)}
+                        aria-label={`Remove ${entry.title} from ${entry.profileName}`}
                         className="w-7 h-7 rounded-full text-[#727A8A] hover:text-[#F5F6F8] hover:bg-white/[0.08] flex items-center justify-center opacity-0 group-hover/row:opacity-100 focus-visible:opacity-100 transition-opacity shrink-0 cursor-pointer"
                       >
                         <X className="w-3.5 h-3.5" aria-hidden="true" />

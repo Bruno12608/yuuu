@@ -200,12 +200,17 @@ export interface WatchProgressEntry {
   updatedAt: number;
 }
 
+export type MovieTvProvider = 'vidfast' | 'anthra';
+
 export interface PlayerPreferences {
   accentHex: string;
   autoplay: boolean;
   resumeFromSaved: boolean;
   blockPlayerPopups: boolean;
   autoSwitchReminders: boolean;
+  movieTvProvider?: MovieTvProvider;
+  vidfastServer?: string;
+  subtitleLang?: string;
 }
 
 export interface AnthraReadyEvent {
@@ -387,6 +392,21 @@ export interface SportsDirectoryResponse {
     offside: number;
   };
   items: SportsDirectoryItem[];
+}
+
+export interface IptvSportsChannel {
+  id: string;
+  name: string;
+  url: string;
+  logoUrl: string | null;
+  group: string;
+  not247: boolean;
+}
+
+export interface IptvSportsResponse {
+  updatedAt: string;
+  count: number;
+  channels: IptvSportsChannel[];
 }
 
 export interface RecentSportsEntry {

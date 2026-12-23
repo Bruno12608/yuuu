@@ -1,4 +1,4 @@
-const { app, BrowserWindow, WebContentsView, ipcMain, session, components, shell } = require('electron');
+const { app, BrowserWindow, WebContentsView, ipcMain, session, components, shell, safeStorage } = require('electron');
 const { spawn } = require('child_process');
 const fs = require('fs');
 const path = require('path');
@@ -16,9 +16,13 @@ const ALLOWED_EMBED_HOSTS = new Set([
   'myprofile.vtmgo.be',
   'www.vrt.be',
   'vrt.be',
+  'vrtmax.be',
+  'www.vrtmax.be',
   'login.vrt.be',
   'id.vrt.be',
   'auth.vrt.be',
+  'myvtm.be',
+  'www.myvtm.be',
   'www.play.tv',
   'play.tv',
   'login.play.tv',
@@ -32,6 +36,8 @@ const ALLOWED_EMBED_HOSTS = new Set([
   'accounts.google.com',
   'appleid.apple.com',
   'itsme.services',
+  'itsme.be',
+  'www.itsme.be',
   'npo.nl',
   'www.npo.nl',
   'www.hln.be',
@@ -39,6 +45,9 @@ const ALLOWED_EMBED_HOSTS = new Set([
   'offside.st',
   'streamer.st',
   'strmfree.st',
+  'player.vidfast.vc',
+  'vidfast.vc',
+  'api.vidfast.vc',
   'www.freef1.online',
   'freef1.online',
   'tim-streams.com',
@@ -93,6 +102,15 @@ const AD_BLOCK_DOMAINS = [
   'coinzilla.com',
   'yandexadexchange.net',
   'scorecardresearch.com',
+  'syndication.exosrv.com',
+  'magsrv.com',
+  'adsco.re',
+  'onclickalgo.com',
+  'popunder.net',
+  'clk.sh',
+  'ouo.io',
+  'shorte.st',
+  'adf.ly',
 ];
 
 function isBlockedAdUrl(rawUrl) {
@@ -113,13 +131,16 @@ function isBlockedAdUrl(rawUrl) {
 
 const TRUSTED_BROADCASTER_HOSTS = [
   'vrt.be',
+  'vrtmax.be',
   'vtmgo.be',
+  'myvtm.be',
   'play.tv',
   'goplay.be',
   'playmedia.be',
   'npo.nl',
   'dpgmedia.be',
   'dpgmedia.nl',
+  'dpgmedia.cloud',
 ];
 
 function isTrustedBroadcasterOrigin(rawUrl) {
@@ -155,18 +176,27 @@ function isAllowedHost(rawUrl) {
     if (ALLOWED_EMBED_HOSTS.has(host)) return true;
     return (
       host.endsWith('.vtmgo.be') ||
+      host.endsWith('.myvtm.be') ||
       host.endsWith('.vrt.be') ||
+      host.endsWith('.vrtmax.be') ||
       host.endsWith('.play.tv') ||
       host.endsWith('.goplay.be') ||
       host.endsWith('.playmedia.be') ||
       host.endsWith('.npo.nl') ||
       host.endsWith('.dpgmedia.be') ||
       host.endsWith('.dpgmedia.nl') ||
+      host.endsWith('.dpgmedia.cloud') ||
       host.endsWith('.itsme.services') ||
+      host.endsWith('.itsme.be') ||
+      host.endsWith('.vlaanderen.be') ||
+      host.endsWith('.telenet.be') ||
+      host.endsWith('.gigya.com') ||
+      host.endsWith('.auth0.com') ||
       host.endsWith('.hln.be') ||
       host.endsWith('.streamer.st') ||
       host.endsWith('.strmfree.st') ||
       host.endsWith('.offside.st') ||
+      host.endsWith('.vidfast.vc') ||
       host.endsWith('.tim-streams.com') ||
       host.endsWith('.freef1.online')
     );
@@ -182,10 +212,27 @@ function isLoginOrAuthUrl(rawUrl) {
     const pathname = parsed.pathname.toLowerCase();
     return (
       host.startsWith('login.') ||
+      host.startsWith('id.') ||
+      host.startsWith('auth.') ||
+      host.startsWith('connect.') ||
+      host.startsWith('myprofile.') ||
+      host.endsWith('.itsme.be') ||
+      host.endsWith('.itsme.services') ||
+      host.endsWith('.vlaanderen.be') ||
+      host.endsWith('.gigya.com') ||
+      host.endsWith('.auth0.com') ||
       pathname.includes('/login') ||
       pathname.includes('/aanmelden') ||
+      pathname.includes('/registreren') ||
       pathname.includes('/authorize') ||
       pathname.includes('/signin') ||
+      pathname.includes('/account') ||
+      pathname.includes('/profiel') ||
+      pathname.includes('/profile') ||
+      pathname.includes('/oauth') ||
+      pathname.includes('/callback') ||
+      pathname.includes('/sso') ||
+      pathname.includes('/itsme') ||
       pathname.includes('/auth/')
     );
   } catch {
@@ -562,10 +609,42 @@ function applyTheaterStateToView() {
   tvAutoPlay = false;
 }
 
+let tvViewVisible = false;
+let tvWasMutedBeforeHide = false;
+const autoFillAttemptAt = new Map();
+
+function hideTvView() {
+  if (!mainWindow || !tvView || !tvViewVisible) return;
+  try {
+    if (!tvView.webContents.isDestroyed()) {
+      tvWasMutedBeforeHide = tvView.webContents.isAudioMuted();
+      tvView.webContents.setAudioMuted(true);
+    }
+    mainWindow.contentView.removeChildView(tvView);
+  } catch {
+    // View may already be detached
+  }
+  tvViewVisible = false;
+  flushTvCookies();
+  if (!mainWindow.isDestroyed()) {
+    mainWindow.webContents.send('kino:tv-state', {
+      open: false,
+      url: tvView && !tvView.webContents.isDestroyed() ? tvView.webContents.getURL() : null,
+      title: tvView && !tvView.webContents.isDestroyed() ? tvView.webContents.getTitle() : null,
+      theaterMode: tvTheaterMode,
+      adBlockEnabled,
+      muted: tvWasMutedBeforeHide,
+      isFullscreen: mainWindow.isFullScreen(),
+    });
+  }
+}
+
 function closeTvView() {
   if (!mainWindow || !tvView) return;
   try {
-    mainWindow.contentView.removeChildView(tvView);
+    if (tvViewVisible) {
+      mainWindow.contentView.removeChildView(tvView);
+    }
     if (!tvView.webContents.isDestroyed()) {
       tvView.webContents.close();
     }
@@ -573,6 +652,8 @@ function closeTvView() {
     // View may already be closed
   }
   tvView = null;
+  tvViewVisible = false;
+  flushTvCookies();
   if (!mainWindow.isDestroyed()) {
     mainWindow.webContents.send('kino:tv-state', {
       open: false,
@@ -588,11 +669,11 @@ function closeTvView() {
 
 function emitTvState() {
   if (!mainWindow || mainWindow.isDestroyed()) return;
-  if (!tvView || tvView.webContents.isDestroyed()) {
+  if (!tvView || tvView.webContents.isDestroyed() || !tvViewVisible) {
     mainWindow.webContents.send('kino:tv-state', {
       open: false,
-      url: null,
-      title: null,
+      url: tvView && !tvView.webContents.isDestroyed() ? tvView.webContents.getURL() : null,
+      title: tvView && !tvView.webContents.isDestroyed() ? tvView.webContents.getTitle() : null,
       theaterMode: tvTheaterMode,
       adBlockEnabled,
       muted: false,
@@ -615,7 +696,7 @@ function emitTvState() {
 
 function openTvView(targetUrl, options = {}) {
   if (!mainWindow || !isAllowedHost(targetUrl)) {
-    return { ok: false, error: 'URL host is not allowed in Kino Desktop.' };
+    return { ok: false, error: 'URL host is not allowed in IkBetaalJustNiksNET Desktop.' };
   }
 
   tvTheaterMode = options?.theater !== false;
@@ -627,7 +708,7 @@ function openTvView(targetUrl, options = {}) {
     // Present the underlying Chromium User-Agent without Electron/app tokens so DPG Media login pages load cleanly
     const cleanUserAgent = tvSession
       .getUserAgent()
-      .replace(/\s+(?:Electron|react-example|Kino)\/\S+/gi, '')
+      .replace(/\s+(?:Electron|react-example|IkBetaalJustNiksNET)\/\S+/gi, '')
       .replace(/\s{2,}/g, ' ')
       .trim();
     if (cleanUserAgent) {
@@ -673,25 +754,50 @@ function openTvView(targetUrl, options = {}) {
       }
     });
 
-    tvView.webContents.on('did-navigate', () => {
+    tvView.webContents.on('did-navigate', (_e, navUrl) => {
       emitTvState();
       applyTheaterStateToView();
+      flushTvCookies();
+      if (!isLoginOrAuthUrl(navUrl)) {
+        const net = matchBroadcasterForUrl(navUrl);
+        if (net) {
+          autoFillAttemptAt.delete(`${net}:email`);
+          autoFillAttemptAt.delete(`${net}:password`);
+        }
+      }
     });
-    tvView.webContents.on('did-navigate-in-page', () => {
+    tvView.webContents.on('did-navigate-in-page', (_e, navUrl) => {
       emitTvState();
       applyTheaterStateToView();
+      void maybeAutoFillTvLogin(navUrl);
     });
     tvView.webContents.on('did-finish-load', () => {
       emitTvState();
       applyTheaterStateToView();
+      flushTvCookies();
+      if (tvView && !tvView.webContents.isDestroyed()) {
+        void maybeAutoFillTvLogin(tvView.webContents.getURL());
+      }
     });
     tvView.webContents.on('page-title-updated', emitTvState);
 
     mainWindow.contentView.addChildView(tvView);
+    tvViewVisible = true;
+  } else if (!tvViewVisible) {
+    mainWindow.contentView.addChildView(tvView);
+    if (!tvView.webContents.isDestroyed()) {
+      tvView.webContents.setAudioMuted(tvWasMutedBeforeHide);
+    }
+    tvViewVisible = true;
   }
 
   layoutTvView();
-  tvView.webContents.loadURL(targetUrl);
+  if (!tvView.webContents.isDestroyed()) {
+    const currentUrl = tvView.webContents.getURL();
+    if (currentUrl !== targetUrl) {
+      tvView.webContents.loadURL(targetUrl);
+    }
+  }
   emitTvState();
   return { ok: true };
 }
@@ -699,10 +805,10 @@ function openTvView(targetUrl, options = {}) {
 function buildLoadErrorDataUrl(failedUrl, description) {
   const safeUrl = String(failedUrl || KINO_URL).replace(/[<>&"']/g, '');
   const safeDesc = String(description || 'Server not reachable').replace(/[<>&"']/g, '');
-  const html = `<!doctype html><html><head><meta charset="utf-8"><title>Kino</title></head>
+  const html = `<!doctype html><html><head><meta charset="utf-8"><title>IkBetaalJustNiksNET</title></head>
   <body style="margin:0;height:100vh;display:flex;align-items:center;justify-content:center;background:#07080B;color:#F5F6F8;font-family:-apple-system,BlinkMacSystemFont,sans-serif;padding:24px;box-sizing:border-box;">
     <div style="max-width:520px;text-align:center;">
-      <h1 style="font-size:24px;margin:0 0 12px;">Kino could not load</h1>
+      <h1 style="font-size:24px;margin:0 0 12px;">IkBetaalJustNiksNET could not load</h1>
       <p style="font-size:14px;color:#A1A8B6;line-height:1.55;margin:0 0 16px;">If you are running locally, start <code style="color:#F5F6F8;background:#151822;padding:2px 6px;border-radius:6px;">npm run dev</code> in another terminal first, then click Reload.</p>
       <p style="font-size:13px;color:#8E97A8;line-height:1.5;margin:0 0 18px;">If you passed <code style="color:#F5F6F8;">KINO_APP_URL</code>, make sure the app is published and returns HTTP 200 (unpublished preview URLs return 404).</p>
       <p style="font-size:12px;color:#707887;margin:0 0 22px;word-break:break-all;">${safeUrl} — ${safeDesc}</p>
@@ -722,7 +828,7 @@ function createMainWindow() {
     minWidth: 960,
     minHeight: 640,
     backgroundColor: '#07080B',
-    title: 'Kino',
+    title: 'IkBetaalJustNiksNET',
     autoHideMenuBar: true,
     webPreferences: {
       preload: path.join(__dirname, 'preload.cjs'),
@@ -826,7 +932,7 @@ function findSystemChromiumBrowser() {
 
 function openDrmAppWindow(targetUrl) {
   if (!isAllowedHost(targetUrl)) {
-    return { ok: false, error: 'URL host is not allowed in Kino Desktop.' };
+    return { ok: false, error: 'URL host is not allowed in IkBetaalJustNiksNET Desktop.' };
   }
 
   const browser = findSystemChromiumBrowser();
@@ -863,8 +969,297 @@ function openDrmAppWindow(targetUrl) {
   return { ok: true, browser: browser.name };
 }
 
+function getTvSession() {
+  return session.fromPartition(TV_PARTITION, { cache: true });
+}
+
+function flushTvCookies() {
+  try {
+    const tvSession = getTvSession();
+    tvSession.cookies.flushStore().catch(() => {});
+  } catch {
+    // Session store may not be initialized yet
+  }
+}
+
+async function hasSavedBroadcasterSession(domains) {
+  try {
+    const cookies = await getTvSession().cookies.get({});
+    const nowSec = Math.floor(Date.now() / 1000);
+    return cookies.some((c) => {
+      const dom = String(c.domain || '').toLowerCase();
+      if (!domains.some((d) => dom === d || dom === `.${d}` || dom.endsWith(`.${d}`))) return false;
+      if (typeof c.expirationDate === 'number' && c.expirationDate > 0 && c.expirationDate < nowSec) {
+        return false;
+      }
+      // Persistent auth/session cookies (skip generic consent/analytics cookies)
+      return !/^(optanon|onetrust|didomi|_ga|_gid|_fbp|_clck|_clsk|__cf)/i.test(c.name || '') &&
+        (c.httpOnly || /auth|token|session|sid|sso|id_token|refresh|gig_|jwt|login|profile/i.test(c.name || ''));
+    });
+  } catch {
+    return false;
+  }
+}
+
+const BROADCASTER_LOGIN_DOMAINS = {
+  vrt: ['vrt.be', 'vrtmax.be'],
+  vtm: ['vtmgo.be', 'dpgmedia.be', 'dpgmedia.nl', 'myvtm.be'],
+  play: ['play.tv', 'goplay.be', 'playmedia.be'],
+};
+
+function getVaultPath() {
+  return path.join(app.getPath('userData'), 'kino-tv-vault.bin');
+}
+
+function readEncryptedVault() {
+  if (!safeStorage || !safeStorage.isEncryptionAvailable()) return {};
+  try {
+    const vaultPath = getVaultPath();
+    if (!fs.existsSync(vaultPath)) return {};
+    const rawBuf = fs.readFileSync(vaultPath);
+    if (!rawBuf || rawBuf.length === 0) return {};
+    const decrypted = safeStorage.decryptString(rawBuf);
+    const parsed = JSON.parse(decrypted);
+    return parsed && typeof parsed === 'object' ? parsed : {};
+  } catch {
+    return {};
+  }
+}
+
+function writeEncryptedVault(vaultObj) {
+  if (!safeStorage || !safeStorage.isEncryptionAvailable()) {
+    throw new Error('OS Keychain encryption is unavailable on this system.');
+  }
+  const vaultPath = getVaultPath();
+  fs.mkdirSync(path.dirname(vaultPath), { recursive: true });
+  const encrypted = safeStorage.encryptString(JSON.stringify(vaultObj));
+  fs.writeFileSync(vaultPath, encrypted, { mode: 0o600 });
+}
+
+function maskEmail(email) {
+  const clean = String(email || '').trim();
+  const at = clean.indexOf('@');
+  if (at <= 1) return clean ? '***' : null;
+  return `${clean[0]}***${clean.slice(at)}`;
+}
+
+function matchBroadcasterForUrl(rawUrl) {
+  try {
+    const parsed = new URL(rawUrl);
+    if (parsed.protocol !== 'https:') return null;
+    const host = parsed.hostname.toLowerCase();
+    for (const [net, domains] of Object.entries(BROADCASTER_LOGIN_DOMAINS)) {
+      if (domains.some((d) => host === d || host.endsWith(`.${d}`))) {
+        return net;
+      }
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+async function maybeAutoFillTvLogin(rawUrl) {
+  if (!tvView || tvView.webContents.isDestroyed()) return;
+  if (!rawUrl || !isLoginOrAuthUrl(rawUrl)) return;
+  const network = matchBroadcasterForUrl(rawUrl);
+  if (!network) return;
+  const vault = readEncryptedVault();
+  const entry = vault[network];
+  if (!entry || typeof entry.email !== 'string' || typeof entry.password !== 'string') return;
+  if (!entry.email || !entry.password) return;
+
+  // One-shot guard (60s cooldown per network/step) to avoid lockout loops on wrong password/CAPTCHA/2FA
+  const now = Date.now();
+  const pwCooldown = autoFillAttemptAt.get(`${network}:password`) || 0;
+  const emailCooldown = autoFillAttemptAt.get(`${network}:email`) || 0;
+
+  const emailJson = JSON.stringify(entry.email);
+  const passwordJson = JSON.stringify(entry.password);
+  const allowEmailStep = now - emailCooldown > 60_000;
+  const allowPasswordStep = now - pwCooldown > 60_000;
+  if (!allowEmailStep && !allowPasswordStep) return;
+
+  const script = `
+(() => {
+  const EMAIL = ${emailJson};
+  const PASSWORD = ${passwordJson};
+  const ALLOW_EMAIL = ${allowEmailStep ? 'true' : 'false'};
+  const ALLOW_PW = ${allowPasswordStep ? 'true' : 'false'};
+
+  function isVis(el) {
+    if (!el || el.disabled || el.readOnly) return false;
+    const r = el.getBoundingClientRect();
+    const s = window.getComputedStyle(el);
+    return r.width > 40 && r.height > 16 && s.visibility !== 'hidden' && s.display !== 'none';
+  }
+
+  function setNativeVal(input, value) {
+    const proto = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value');
+    if (proto && typeof proto.set === 'function') {
+      proto.set.call(input, value);
+    } else {
+      input.value = value;
+    }
+    input.dispatchEvent(new Event('input', { bubbles: true }));
+    input.dispatchEvent(new Event('change', { bubbles: true }));
+    input.dispatchEvent(new Event('blur', { bubbles: true }));
+  }
+
+  function clickSubmit(formOrDoc) {
+    const root = formOrDoc || document;
+    const btn = root.querySelector('button[type="submit"], input[type="submit"]') ||
+      Array.from(root.querySelectorAll('button')).find((b) =>
+        /^(log ?in|sign ?in|inloggen|aanmelden|volgende|verder|continue|next|ga verder)$/i.test(
+          (b.textContent || '').replace(/\\s+/g, ' ').trim()
+        )
+      );
+    if (btn && isVis(btn) && !btn.disabled) {
+      btn.click();
+      return true;
+    }
+    return false;
+  }
+
+  const hasCaptcha = Boolean(document.querySelector('iframe[src*="recaptcha"], iframe[src*="hcaptcha"], iframe[src*="turnstile"]'));
+  if (hasCaptcha) return 'captcha';
+
+  const pwInput = Array.from(document.querySelectorAll('input[type="password"]')).find(isVis);
+  const emailInput = Array.from(document.querySelectorAll(
+    'input[type="email"], input[name*="email" i], input[name*="user" i], input[autocomplete*="email" i], input[autocomplete*="username" i]'
+  )).find(isVis);
+
+  if (emailInput && pwInput && ALLOW_PW) {
+    if (!emailInput.value) setNativeVal(emailInput, EMAIL);
+    setNativeVal(pwInput, PASSWORD);
+    setTimeout(() => clickSubmit(pwInput.closest('form') || document), 280);
+    return 'both';
+  }
+  if (pwInput && ALLOW_PW) {
+    setNativeVal(pwInput, PASSWORD);
+    setTimeout(() => clickSubmit(pwInput.closest('form') || document), 280);
+    return 'password';
+  }
+  if (emailInput && !pwInput && ALLOW_EMAIL) {
+    if (!emailInput.value) setNativeVal(emailInput, EMAIL);
+    setTimeout(() => clickSubmit(emailInput.closest('form') || document), 280);
+    return 'email';
+  }
+  return 'none';
+})()
+`;
+
+  try {
+    const outcome = await tvView.webContents.executeJavaScript(script, false);
+    if (outcome === 'email') {
+      autoFillAttemptAt.set(`${network}:email`, now);
+    } else if (outcome === 'password' || outcome === 'both') {
+      autoFillAttemptAt.set(`${network}:password`, now);
+      if (outcome === 'both') autoFillAttemptAt.set(`${network}:email`, now);
+    }
+  } catch {
+    // Page navigated mid-injection; safe to ignore
+  }
+}
+
+ipcMain.handle('kino:tv-session-status', async () => {
+  const [vrt, vtm, play] = await Promise.all([
+    hasSavedBroadcasterSession(BROADCASTER_LOGIN_DOMAINS.vrt),
+    hasSavedBroadcasterSession(BROADCASTER_LOGIN_DOMAINS.vtm),
+    hasSavedBroadcasterSession(BROADCASTER_LOGIN_DOMAINS.play),
+  ]);
+  return { vrt, vtm, play };
+});
+
+ipcMain.handle('kino:tv-vault-status', async () => {
+  const encryptionAvailable = Boolean(safeStorage && safeStorage.isEncryptionAvailable());
+  const vault = encryptionAvailable ? readEncryptedVault() : {};
+  const [vrtSession, vtmSession, playSession] = await Promise.all([
+    hasSavedBroadcasterSession(BROADCASTER_LOGIN_DOMAINS.vrt),
+    hasSavedBroadcasterSession(BROADCASTER_LOGIN_DOMAINS.vtm),
+    hasSavedBroadcasterSession(BROADCASTER_LOGIN_DOMAINS.play),
+  ]);
+  const build = (net, sessionActive) => {
+    const entry = vault[net];
+    const saved = Boolean(entry && entry.email && entry.password);
+    return { saved, emailHint: saved ? maskEmail(entry.email) : null, sessionActive };
+  };
+  return {
+    encryptionAvailable,
+    vtm: build('vtm', vtmSession),
+    vrt: build('vrt', vrtSession),
+    play: build('play', playSession),
+  };
+});
+
+ipcMain.handle('kino:tv-save-credential', async (_event, payload) => {
+  const network = String(payload?.network || '').toLowerCase();
+  const email = String(payload?.email || '').trim().slice(0, 160);
+  const password = String(payload?.password || '').slice(0, 200);
+  if (!['vtm', 'vrt', 'play'].includes(network)) {
+    return { ok: false, error: 'Unsupported network.' };
+  }
+  if (!email || !password) {
+    return { ok: false, error: 'Enter both email and password.' };
+  }
+  if (!safeStorage || !safeStorage.isEncryptionAvailable()) {
+    return { ok: false, error: 'OS Keychain encryption is unavailable on this computer.' };
+  }
+  try {
+    const vault = readEncryptedVault();
+    vault[network] = { email, password, savedAt: Date.now() };
+    writeEncryptedVault(vault);
+    autoFillAttemptAt.delete(`${network}:email`);
+    autoFillAttemptAt.delete(`${network}:password`);
+    return { ok: true, emailHint: maskEmail(email) };
+  } catch (err) {
+    return { ok: false, error: err?.message || 'Could not save to OS Keychain.' };
+  }
+});
+
+ipcMain.handle('kino:tv-delete-credential', async (_event, networkRaw) => {
+  const network = String(networkRaw || '').toLowerCase();
+  if (!['vtm', 'vrt', 'play'].includes(network)) return { ok: false };
+  try {
+    if (safeStorage && safeStorage.isEncryptionAvailable()) {
+      const vault = readEncryptedVault();
+      delete vault[network];
+      writeEncryptedVault(vault);
+    }
+    autoFillAttemptAt.delete(`${network}:email`);
+    autoFillAttemptAt.delete(`${network}:password`);
+    return { ok: true };
+  } catch {
+    return { ok: false };
+  }
+});
+
+ipcMain.handle('kino:tv-clear-session', async (_event, network) => {
+  const domains = BROADCASTER_LOGIN_DOMAINS[String(network || '').toLowerCase()];
+  if (!domains) return { ok: false };
+  try {
+    const tvSession = getTvSession();
+    const cookies = await tvSession.cookies.get({});
+    for (const c of cookies) {
+      const dom = String(c.domain || '').toLowerCase().replace(/^\./, '');
+      if (domains.some((d) => dom === d || dom.endsWith(`.${d}`))) {
+        const url = `https://${dom}${c.path || '/'}`;
+        await tvSession.cookies.remove(url, c.name).catch(() => {});
+      }
+    }
+    await tvSession.cookies.flushStore().catch(() => {});
+    return { ok: true };
+  } catch {
+    return { ok: false };
+  }
+});
+
 ipcMain.handle('kino:open-tv', (_event, url, options) => openTvView(String(url || ''), options || {}));
 ipcMain.handle('kino:open-tv-app', (_event, url) => openDrmAppWindow(String(url || '')));
+ipcMain.handle('kino:hide-tv', () => {
+  hideTvView();
+  return { ok: true };
+});
 ipcMain.handle('kino:close-tv', () => {
   closeTvView();
   return { ok: true };
@@ -914,6 +1309,10 @@ ipcMain.handle('kino:toggle-fullscreen', () => {
   return { ok: false, isFullscreen: false };
 });
 
+app.on('before-quit', () => {
+  flushTvCookies();
+});
+
 app.whenReady().then(async () => {
   if (components && typeof components.whenReady === 'function') {
     try {
@@ -933,5 +1332,6 @@ app.whenReady().then(async () => {
 });
 
 app.on('window-all-closed', () => {
+  flushTvCookies();
   if (process.platform !== 'darwin') app.quit();
 });

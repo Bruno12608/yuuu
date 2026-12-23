@@ -10,6 +10,7 @@ import {
   VolumeX,
 } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
+import { buildHlsProxyUrl } from '@/src/lib/api';
 
 interface HlsStreamPlayerProps {
   url: string;
@@ -41,9 +42,18 @@ export function HlsStreamPlayer({ url, title }: HlsStreamPlayerProps) {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [reloadNonce, setReloadNonce] = useState(0);
+  const [useProxy, setUseProxy] = useState(false);
   const [supportsAirPlay, setSupportsAirPlay] = useState(false);
   const [airPlayAvailable, setAirPlayAvailable] = useState(false);
   const [isAirPlaying, setIsAirPlaying] = useState(false);
+
+  const isAlreadyProxied = url.startsWith('/api/sports/hls-proxy');
+  const canProxy = !isAlreadyProxied && /^https?:\/\//i.test(url);
+  const activeUrl = useProxy && canProxy ? buildHlsProxyUrl(url) : url;
+
+  useEffect(() => {
+    setUseProxy(false);
+  }, [url]);
 
   // Detect WebKit AirPlay support & wireless target status on Safari / iOS
   useEffect(() => {
@@ -84,15 +94,25 @@ export function HlsStreamPlayer({ url, title }: HlsStreamPlayerProps) {
     let hls: Hls | null = null;
     let cancelled = false;
 
-    const isHlsSource = /\.m3u8(\?|$)/i.test(url) || url.toLowerCase().includes('m3u8');
+    const isHlsSource =
+      /\.m3u8(\?|$)/i.test(url) ||
+      url.toLowerCase().includes('m3u8') ||
+      activeUrl.startsWith('/api/sports/hls-proxy');
     const canPlayNativeHls =
       video.canPlayType('application/vnd.apple.mpegurl') !== '' ||
       video.canPlayType('application/x-mpegURL') !== '';
 
     const startHlsJs = () => {
       if (cancelled) return;
-      hls = new Hls({ enableWorker: true, lowLatencyMode: true });
-      hls.loadSource(url);
+      hls = new Hls({
+        enableWorker: true,
+        lowLatencyMode: false,
+        startLevel: -1,
+        maxBufferLength: 18,
+        maxMaxBufferLength: 36,
+        backBufferLength: 20,
+      });
+      hls.loadSource(activeUrl);
       hls.attachMedia(video);
 
       hls.on(Hls.Events.MANIFEST_PARSED, () => {
@@ -107,7 +127,11 @@ export function HlsStreamPlayer({ url, title }: HlsStreamPlayerProps) {
         if (cancelled) return;
         if (data.fatal) {
           setLoading(false);
-          setError('Unable to load this stream right now. It may be offline or block browser playback (CORS).');
+          setError(
+            useProxy
+              ? 'Unable to load this stream even via IkBetaalJustNiksNET Proxy. It may be offline or geo-blocked.'
+              : 'Unable to load this stream right now. It may be offline or block browser playback (CORS).',
+          );
           hls?.destroy();
         }
       });
@@ -115,7 +139,7 @@ export function HlsStreamPlayer({ url, title }: HlsStreamPlayerProps) {
 
     if (isHlsSource && canPlayNativeHls) {
       // Native Safari/iOS AVFoundation HLS enables true direct AirPlay (no screen mirroring)
-      video.src = url;
+      video.src = activeUrl;
       video.load();
       video.play().catch(() => {
         setPlaying(false);
@@ -123,7 +147,7 @@ export function HlsStreamPlayer({ url, title }: HlsStreamPlayerProps) {
     } else if (isHlsSource && Hls.isSupported()) {
       startHlsJs();
     } else {
-      video.src = url;
+      video.src = activeUrl;
       video.load();
       video.play().catch(() => {
         setPlaying(false);
@@ -139,7 +163,7 @@ export function HlsStreamPlayer({ url, title }: HlsStreamPlayerProps) {
       video.removeAttribute('src');
       video.load();
     };
-  }, [url, reloadNonce]);
+  }, [activeUrl, url, useProxy, reloadNonce]);
 
   // Wire Media Session metadata so iPhone Lock Screen & Apple TV Remote display stream controls
   useEffect(() => {
@@ -304,14 +328,46 @@ export function HlsStreamPlayer({ url, title }: HlsStreamPlayerProps) {
       {error && (
         <div className="absolute inset-0 flex flex-col items-center justify-center gap-4 p-6 text-center bg-black/85">
           <p className="text-sm text-[#E2E6ED] max-w-md">{error}</p>
-          <button
-            type="button"
-            onClick={() => setReloadNonce((n) => n + 1)}
-            className="inline-flex items-center gap-2 px-4 py-2 rounded-full bg-[#F5F6F8] text-[#07080B] text-xs font-semibold hover:bg-white cursor-pointer"
-          >
-            <RotateCw className="w-3.5 h-3.5" aria-hidden="true" />
-            Retry Stream
-          </button>
+          <div className="flex flex-wrap items-center justify-center gap-2.5">
+            <button
+              type="button"
+              onClick={() => {
+                setError(null);
+                setReloadNonce((n) => n + 1);
+              }}
+              className="inline-flex items-center gap-2 px-4 py-2 rounded-full bg-[#F5F6F8] text-[#07080B] text-xs font-semibold hover:bg-white cursor-pointer"
+            >
+              <RotateCw className="w-3.5 h-3.5" aria-hidden="true" />
+              Retry Stream
+            </button>
+            {canProxy && !useProxy && (
+              <button
+                type="button"
+                onClick={() => {
+                  setError(null);
+                  setUseProxy(true);
+                  setReloadNonce((n) => n + 1);
+                }}
+                className="inline-flex items-center gap-2 px-4 py-2 rounded-full bg-emerald-500/20 border border-emerald-400/40 text-emerald-100 text-xs font-semibold hover:bg-emerald-500/30 cursor-pointer"
+              >
+                <RotateCw className="w-3.5 h-3.5" aria-hidden="true" />
+                Retry via IkBetaalJustNiksNET Proxy
+              </button>
+            )}
+            {canProxy && useProxy && (
+              <button
+                type="button"
+                onClick={() => {
+                  setError(null);
+                  setUseProxy(false);
+                  setReloadNonce((n) => n + 1);
+                }}
+                className="inline-flex items-center gap-2 px-4 py-2 rounded-full bg-white/[0.12] border border-white/[0.16] text-[#F5F6F8] text-xs font-semibold hover:bg-white/[0.2] cursor-pointer"
+              >
+                Try Direct
+              </button>
+            )}
+          </div>
         </div>
       )}
 

@@ -1,5 +1,6 @@
 import type {
   CalendarEpisode,
+  IptvSportsResponse,
   MediaItem,
   MediaKind,
   OffsideMatch,
@@ -13,19 +14,183 @@ import type {
   TvGuideResponse,
 } from '@/src/types/media';
 
+interface SwrEntry<T> {
+  value: T;
+  freshUntil: number;
+  staleUntil: number;
+}
+
+const swrStore = new Map<string, SwrEntry<unknown>>();
+const swrInflight = new Map<string, Promise<unknown>>();
+
+async function swrFetch<T>(
+  key: string,
+  freshTtlMs: number,
+  loader: () => Promise<T>,
+  fallback: T,
+  shouldCache: (val: T) => boolean = () => true,
+  staleTtlMs = Math.max(freshTtlMs * 10, 10 * 60 * 1000),
+): Promise<T> {
+  const now = Date.now();
+  const entry = swrStore.get(key) as SwrEntry<T> | undefined;
+
+  if (entry && now <= entry.freshUntil) {
+    return entry.value;
+  }
+
+  const startRefresh = (): Promise<T> => {
+    const existing = swrInflight.get(key) as Promise<T> | undefined;
+    if (existing) return existing;
+
+    const promise = (async () => {
+      try {
+        const value = await loader();
+        if (shouldCache(value)) {
+          if (swrStore.size > 150) {
+            const firstKey = swrStore.keys().next().value;
+            if (firstKey) swrStore.delete(firstKey);
+          }
+          const doneAt = Date.now();
+          swrStore.set(key, {
+            value,
+            freshUntil: doneAt + freshTtlMs,
+            staleUntil: doneAt + staleTtlMs,
+          });
+          return value;
+        }
+        return entry ? entry.value : value;
+      } catch {
+        return entry ? entry.value : fallback;
+      } finally {
+        swrInflight.delete(key);
+      }
+    })();
+
+    swrInflight.set(key, promise);
+    return promise;
+  };
+
+  if (entry && now <= entry.staleUntil) {
+    void startRefresh();
+    return entry.value;
+  }
+
+  return startRefresh();
+}
+
+const SPORTS_DIR_SNAPSHOT_KEY = 'kino.sports.directory.cache.v1';
+const SPORTS_DIR_SNAPSHOT_TTL_MS = 15 * 60 * 1000;
+
+export function readCachedSportsDirectory(): SportsDirectoryResponse | null {
+  try {
+    const raw = window.localStorage.getItem(SPORTS_DIR_SNAPSHOT_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as { savedAt?: number; data?: SportsDirectoryResponse };
+    if (!parsed?.data || !Array.isArray(parsed.data.items) || parsed.data.items.length === 0) return null;
+    if (typeof parsed.savedAt === 'number' && Date.now() - parsed.savedAt > SPORTS_DIR_SNAPSHOT_TTL_MS) {
+      return null;
+    }
+    return parsed.data;
+  } catch {
+    return null;
+  }
+}
+
 export async function fetchSportsDirectory(): Promise<SportsDirectoryResponse> {
   const empty: SportsDirectoryResponse = {
     updatedAt: '',
     counts: { total: 0, live: 0, channels: 0, upcoming: 0, ppv: 0, strmfree: 0, offside: 0 },
     items: [],
   };
+  return swrFetch(
+    'sports:directory',
+    45 * 1000,
+    async () => {
+      const resp = await fetch('/api/sports/directory');
+      if (!resp.ok) return empty;
+      const data = (await resp.json()) as SportsDirectoryResponse;
+      if (data.items && data.items.length > 0) {
+        try {
+          window.localStorage.setItem(
+            SPORTS_DIR_SNAPSHOT_KEY,
+            JSON.stringify({ savedAt: Date.now(), data }),
+          );
+        } catch {
+          // Ignore quota errors
+        }
+      }
+      return data;
+    },
+    empty,
+    (data) => data.items.length > 0,
+  );
+}
+
+export async function fetchVidFastServers(): Promise<Array<{ id: string; name: string; description?: string; audio?: string; uptime?: number | null }>> {
+  return swrFetch(
+    'vidfast:servers',
+    10 * 60 * 1000,
+    async () => {
+      const resp = await fetch('/api/vidfast/servers');
+      if (!resp.ok) return [];
+      const data = (await resp.json()) as {
+        servers?: Array<{ id: string; name: string; description?: string; audio?: string; uptime?: number | null }>;
+      };
+      return Array.isArray(data.servers) ? data.servers : [];
+    },
+    [],
+    (rows) => rows.length > 0,
+  );
+}
+
+const IPTV_SPORTS_SNAPSHOT_KEY = 'kino.sports.iptv.cache.v1';
+const IPTV_SPORTS_SNAPSHOT_TTL_MS = 60 * 60 * 1000;
+
+export function readCachedIptvSports(): IptvSportsResponse | null {
   try {
-    const resp = await fetch('/api/sports/directory');
-    if (!resp.ok) return empty;
-    return (await resp.json()) as SportsDirectoryResponse;
+    const raw = window.localStorage.getItem(IPTV_SPORTS_SNAPSHOT_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as { savedAt?: number; data?: IptvSportsResponse };
+    if (!parsed?.data || !Array.isArray(parsed.data.channels) || parsed.data.channels.length === 0) return null;
+    if (typeof parsed.savedAt === 'number' && Date.now() - parsed.savedAt > IPTV_SPORTS_SNAPSHOT_TTL_MS) {
+      return null;
+    }
+    return parsed.data;
   } catch {
-    return empty;
+    return null;
   }
+}
+
+export async function fetchIptvSportsChannels(): Promise<IptvSportsResponse> {
+  const empty: IptvSportsResponse = { updatedAt: '', count: 0, channels: [] };
+  return swrFetch(
+    'sports:iptv',
+    10 * 60 * 1000,
+    async () => {
+      const resp = await fetch('/api/sports/iptv');
+      if (!resp.ok) return empty;
+      const data = (await resp.json()) as IptvSportsResponse;
+      if (data.channels && data.channels.length > 0) {
+        try {
+          window.localStorage.setItem(
+            IPTV_SPORTS_SNAPSHOT_KEY,
+            JSON.stringify({ savedAt: Date.now(), data }),
+          );
+        } catch {
+          // Ignore quota errors
+        }
+      }
+      return data;
+    },
+    empty,
+    (data) => data.channels.length > 0,
+  );
+}
+
+export function buildHlsProxyUrl(streamUrl: string, referer?: string): string {
+  const params = new URLSearchParams({ url: streamUrl });
+  if (referer) params.set('ref', referer);
+  return `/api/sports/hls-proxy?${params.toString()}`;
 }
 
 export async function fetchOffsideMatches(params?: {
@@ -33,28 +198,39 @@ export async function fetchOffsideMatches(params?: {
   sport?: string;
   hasStream?: boolean;
 }): Promise<{ updatedAt: string; count: number; matches: OffsideMatch[] }> {
-  try {
-    const qs = new URLSearchParams();
-    if (params?.status) qs.set('status', params.status);
-    if (params?.sport) qs.set('sport', params.sport);
-    if (params?.hasStream) qs.set('has_stream', '1');
-    const suffix = qs.toString() ? `?${qs.toString()}` : '';
-    const resp = await fetch(`/api/sports/matches${suffix}`);
-    if (!resp.ok) return { updatedAt: '', count: 0, matches: [] };
-    return (await resp.json()) as { updatedAt: string; count: number; matches: OffsideMatch[] };
-  } catch {
-    return { updatedAt: '', count: 0, matches: [] };
-  }
+  const qs = new URLSearchParams();
+  if (params?.status) qs.set('status', params.status);
+  if (params?.sport) qs.set('sport', params.sport);
+  if (params?.hasStream) qs.set('has_stream', '1');
+  const suffix = qs.toString() ? `?${qs.toString()}` : '';
+  const empty = { updatedAt: '', count: 0, matches: [] as OffsideMatch[] };
+
+  return swrFetch(
+    `sports:matches:${suffix}`,
+    30 * 1000,
+    async () => {
+      const resp = await fetch(`/api/sports/matches${suffix}`);
+      if (!resp.ok) return empty;
+      return (await resp.json()) as { updatedAt: string; count: number; matches: OffsideMatch[] };
+    },
+    empty,
+    (data) => data.matches.length > 0,
+  );
 }
 
 export async function fetchSportsScores(): Promise<{ fixtures: SportsFixture[]; updatedAt: number }> {
-  try {
-    const resp = await fetch('/api/sports/scores');
-    if (!resp.ok) return { fixtures: [], updatedAt: Date.now() };
-    return (await resp.json()) as { fixtures: SportsFixture[]; updatedAt: number };
-  } catch {
-    return { fixtures: [], updatedAt: Date.now() };
-  }
+  const empty = { fixtures: [] as SportsFixture[], updatedAt: Date.now() };
+  return swrFetch(
+    'sports:scores',
+    30 * 1000,
+    async () => {
+      const resp = await fetch('/api/sports/scores');
+      if (!resp.ok) return empty;
+      return (await resp.json()) as { fixtures: SportsFixture[]; updatedAt: number };
+    },
+    empty,
+    (data) => data.fixtures.length > 0,
+  );
 }
 
 const titleCache = new Map<string, TitleDetails>();
@@ -67,33 +243,24 @@ export async function fetchAppConfig(): Promise<{
   catalogSource?: 'tmdb' | 'cinemeta';
   playerOrigin: string;
 }> {
-  try {
-    const resp = await fetch('/api/config');
-    if (!resp.ok) {
-      return {
-        tmdbConfigured: false,
-        tmdbAuthMode: null,
-        moviesCatalogLive: true,
-        catalogSource: 'cinemeta',
-        playerOrigin: 'https://player.anthra.to',
-      };
-    }
-    return (await resp.json()) as {
-      tmdbConfigured: boolean;
-      tmdbAuthMode?: 'v3' | 'v4' | null;
-      moviesCatalogLive?: boolean;
-      catalogSource?: 'tmdb' | 'cinemeta';
-      playerOrigin: string;
-    };
-  } catch {
-    return {
-      tmdbConfigured: false,
-      tmdbAuthMode: null,
-      moviesCatalogLive: true,
-      catalogSource: 'cinemeta',
-      playerOrigin: 'https://player.anthra.to',
-    };
-  }
+  const fallback = {
+    tmdbConfigured: false,
+    tmdbAuthMode: null as 'v3' | 'v4' | null,
+    moviesCatalogLive: true,
+    catalogSource: 'cinemeta' as const,
+    playerOrigin: 'https://player.anthra.to',
+  };
+  return swrFetch(
+    'app:config',
+    5 * 60 * 1000,
+    async () => {
+      const resp = await fetch('/api/config');
+      if (!resp.ok) return fallback;
+      return (await resp.json()) as typeof fallback;
+    },
+    fallback,
+    (data) => Boolean(data.playerOrigin),
+  );
 }
 
 const trailerCache = new Map<string, TrailerResult | null>();
@@ -155,15 +322,18 @@ export async function fetchTitleScenes(
 export async function fetchTopTen(
   kind: 'all' | 'movie' | 'tv' = 'all',
 ): Promise<TopTenResponse> {
-  try {
-    const resp = await fetch(`/api/top10?kind=${kind}`);
-    if (!resp.ok) {
-      return { items: [], source: 'cinemeta-top', updatedAt: '' };
-    }
-    return (await resp.json()) as TopTenResponse;
-  } catch {
-    return { items: [], source: 'cinemeta-top', updatedAt: '' };
-  }
+  const empty: TopTenResponse = { items: [], source: 'cinemeta-top', updatedAt: '' };
+  return swrFetch(
+    `top10:${kind}`,
+    5 * 60 * 1000,
+    async () => {
+      const resp = await fetch(`/api/top10?kind=${kind}`);
+      if (!resp.ok) return empty;
+      return (await resp.json()) as TopTenResponse;
+    },
+    empty,
+    (data) => data.items.length > 0,
+  );
 }
 
 export interface DiscoverResponse extends SearchResponse {
@@ -177,59 +347,78 @@ export async function fetchDiscoverTitles(
   page = 1,
   genre = 'All',
 ): Promise<DiscoverResponse> {
-  try {
-    const params = new URLSearchParams({ kind, sort, page: String(page) });
-    if (genre && genre !== 'All') {
-      params.set('genre', genre);
-    }
-    const resp = await fetch(`/api/discover?${params.toString()}`);
-    if (!resp.ok) {
-      return { results: [], tmdbConfigured: false, animeLive: true, moviesLive: false, page, hasMore: false };
-    }
-    const data = (await resp.json()) as {
-      results?: Array<Omit<MediaItem, 'tone'>>;
-      tmdbConfigured?: boolean;
-      catalogSource?: 'tmdb' | 'cinemeta';
-      page?: number;
-      hasMore?: boolean;
-    };
-    return {
-      results: data.results ?? [],
-      tmdbConfigured: Boolean(data.tmdbConfigured),
-      animeLive: true,
-      moviesLive: true,
-      catalogSource: data.catalogSource ?? (data.tmdbConfigured ? 'tmdb' : 'cinemeta'),
-      page: data.page ?? page,
-      hasMore: Boolean(data.hasMore),
-    };
-  } catch {
-    return { results: [], tmdbConfigured: false, animeLive: true, moviesLive: false, page, hasMore: false };
+  const empty: DiscoverResponse = {
+    results: [],
+    tmdbConfigured: false,
+    animeLive: true,
+    moviesLive: false,
+    page,
+    hasMore: false,
+  };
+  const params = new URLSearchParams({ kind, sort, page: String(page) });
+  if (genre && genre !== 'All') {
+    params.set('genre', genre);
   }
+  const key = `discover:${params.toString()}`;
+  return swrFetch(
+    key,
+    3 * 60 * 1000,
+    async () => {
+      const resp = await fetch(`/api/discover?${params.toString()}`);
+      if (!resp.ok) return empty;
+      const data = (await resp.json()) as {
+        results?: Array<Omit<MediaItem, 'tone'>>;
+        tmdbConfigured?: boolean;
+        catalogSource?: 'tmdb' | 'cinemeta';
+        page?: number;
+        hasMore?: boolean;
+      };
+      return {
+        results: data.results ?? [],
+        tmdbConfigured: Boolean(data.tmdbConfigured),
+        animeLive: true,
+        moviesLive: true,
+        catalogSource: data.catalogSource ?? (data.tmdbConfigured ? 'tmdb' : 'cinemeta'),
+        page: data.page ?? page,
+        hasMore: Boolean(data.hasMore),
+      };
+    },
+    empty,
+    (data) => data.results.length > 0,
+  );
 }
 
 export async function fetchRemoteRecommendations(
   kind: 'movie' | 'tv',
   id: number,
 ): Promise<Array<Omit<MediaItem, 'tone'>>> {
-  try {
-    const resp = await fetch(`/api/recommendations?kind=${kind}&id=${id}`);
-    if (!resp.ok) return [];
-    const data = (await resp.json()) as { results?: Array<Omit<MediaItem, 'tone'>> };
-    return data.results ?? [];
-  } catch {
-    return [];
-  }
+  return swrFetch(
+    `rec:${kind}:${id}`,
+    5 * 60 * 1000,
+    async () => {
+      const resp = await fetch(`/api/recommendations?kind=${kind}&id=${id}`);
+      if (!resp.ok) return [];
+      const data = (await resp.json()) as { results?: Array<Omit<MediaItem, 'tone'>> };
+      return data.results ?? [];
+    },
+    [],
+    (rows) => rows.length > 0,
+  );
 }
 
 export async function fetchTvGuide(date?: string): Promise<TvGuideResponse | null> {
-  try {
-    const qs = date ? `?date=${encodeURIComponent(date)}` : '';
-    const resp = await fetch(`/api/tv/guide${qs}`);
-    if (!resp.ok) return null;
-    return (await resp.json()) as TvGuideResponse;
-  } catch {
-    return null;
-  }
+  const qs = date ? `?date=${encodeURIComponent(date)}` : '';
+  return swrFetch<TvGuideResponse | null>(
+    `tv:guide:${date || 'today'}`,
+    10 * 60 * 1000,
+    async () => {
+      const resp = await fetch(`/api/tv/guide${qs}`);
+      if (!resp.ok) return null;
+      return (await resp.json()) as TvGuideResponse;
+    },
+    null,
+    (data) => Boolean(data && data.channels && data.channels.length > 0),
+  );
 }
 
 export async function fetchEpisodeCalendar(

@@ -5,6 +5,7 @@ import {
   ChevronLeft,
   ChevronRight,
   Clock,
+  Info,
   Monitor,
   Pin,
   Play,
@@ -407,11 +408,21 @@ export function TvGids({
                   key={`${channel.id}-${program.id}`}
                   role="button"
                   tabIndex={0}
-                  onClick={() => setSelectedProgram({ channel, program })}
+                  onClick={() =>
+                    onOpenChannel({
+                      name: channel.name,
+                      url: channel.liveUrl,
+                      autoSelect: channel.autoSelect,
+                    })
+                  }
                   onKeyDown={(e) => {
                     if (e.key === 'Enter' || e.key === ' ') {
                       e.preventDefault();
-                      setSelectedProgram({ channel, program });
+                      onOpenChannel({
+                        name: channel.name,
+                        url: channel.liveUrl,
+                        autoSelect: channel.autoSelect,
+                      });
                     }
                   }}
                   style={{
@@ -436,9 +447,23 @@ export function TvGids({
                         </p>
                       </div>
                     </div>
-                    <span className="inline-flex items-center gap-1 text-[10px] font-mono font-semibold text-red-400 shrink-0 tabular-nums">
-                      {formatRemainingMinutes(nowMs, program.stopMs)}
-                    </span>
+                    <div className="flex items-center gap-1.5 shrink-0">
+                      <span className="inline-flex items-center gap-1 text-[10px] font-mono font-semibold text-red-400 tabular-nums">
+                        {formatRemainingMinutes(nowMs, program.stopMs)}
+                      </span>
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          setSelectedProgram({ channel, program });
+                        }}
+                        aria-label={`Details for ${program.title}`}
+                        title="Program details"
+                        className="w-6 h-6 rounded-full bg-white/[0.06] hover:bg-white/[0.16] text-[#A4ACBC] hover:text-white flex items-center justify-center transition-colors cursor-pointer"
+                      >
+                        <Info className="w-3 h-3" aria-hidden="true" />
+                      </button>
+                    </div>
                   </div>
 
                   <div className="space-y-1.5">
@@ -689,7 +714,7 @@ export function TvGids({
                 return (
                   <div
                     key={ch.id}
-                    className="relative w-full h-[88px] px-3 border-b border-white/[0.06] flex items-center gap-2 hover:bg-white/[0.045] transition-colors group"
+                    className="relative w-full h-[96px] px-3 border-b border-white/[0.06] flex items-center gap-2 hover:bg-white/[0.045] transition-colors group"
                   >
                     <span
                       aria-hidden="true"
@@ -800,7 +825,7 @@ export function TvGids({
                   return (
                     <div
                       key={ch.id}
-                      className="h-[88px] relative border-b border-white/[0.06]"
+                      className="h-[96px] relative border-b border-white/[0.06]"
                     >
                       {/* Half-hour vertical guides */}
                       <div className="absolute inset-0 flex pointer-events-none" aria-hidden="true">
@@ -833,11 +858,26 @@ export function TvGids({
                         const cat = categoryAccent(prog.categories, prog.title);
                         const progPct = isLive ? liveProgress(nowMs, prog.startMs, prog.stopMs) : 0;
 
+                        const watchChannelNow = () =>
+                          onOpenChannel({
+                            name: ch.name,
+                            url: ch.liveUrl,
+                            autoSelect: ch.autoSelect,
+                          });
+
                         return (
-                          <button
+                          <div
                             key={prog.id}
-                            type="button"
-                            onClick={() => setSelectedProgram({ channel: ch, program: prog })}
+                            role="button"
+                            tabIndex={0}
+                            onClick={watchChannelNow}
+                            onKeyDown={(e) => {
+                              if (e.key === 'Enter' || e.key === ' ') {
+                                e.preventDefault();
+                                watchChannelNow();
+                              }
+                            }}
+                            title={`Watch ${ch.name} — ${prog.title}`}
                             style={{
                               left: `${leftPx}px`,
                               width: `${widthPx}px`,
@@ -879,17 +919,34 @@ export function TvGids({
                                   {prog.title}
                                 </span>
                               </div>
-                              {reminded && (
-                                <div className="flex items-center shrink-0 pt-0.5">
+                              <div className="flex items-center gap-1 shrink-0 pt-0.5">
+                                {reminded && (
                                   <Bell className="w-3.5 h-3.5 text-indigo-300" aria-label="Reminder set" />
-                                </div>
-                              )}
+                                )}
+                                {widthPx > 92 && (
+                                  <button
+                                    type="button"
+                                    onClick={(e) => {
+                                      e.stopPropagation();
+                                      setSelectedProgram({ channel: ch, program: prog });
+                                    }}
+                                    aria-label={`Details and reminder for ${prog.title}`}
+                                    title="Details & reminders"
+                                    className="w-6 h-6 rounded-full bg-white/[0.06] hover:bg-white/[0.18] text-[#A4ACBC] hover:text-white flex items-center justify-center opacity-0 group-hover/prog:opacity-100 focus-visible:opacity-100 transition-opacity cursor-pointer"
+                                  >
+                                    <Info className="w-3 h-3" aria-hidden="true" />
+                                  </button>
+                                )}
+                              </div>
                             </div>
 
                             <div className="flex items-center justify-between gap-2 text-[10px] font-mono tabular-nums text-[#8A93A2] truncate">
                               <div className="flex items-center gap-1.5 truncate">
                                 {isLive && (
-                                  <span className="text-red-400 font-semibold">LIVE</span>
+                                  <span className="inline-flex items-center gap-1 text-red-400 font-semibold">
+                                    <Play className="w-2.5 h-2.5 fill-current" aria-hidden="true" />
+                                    <span>LIVE</span>
+                                  </span>
                                 )}
                                 <span>{formatTime(prog.startMs)}–{formatTime(prog.stopMs)}</span>
                                 {prog.episodeNum && widthPx > 165 && (
@@ -915,7 +972,7 @@ export function TvGids({
                                 />
                               </div>
                             )}
-                          </button>
+                          </div>
                         );
                       })}
                     </div>

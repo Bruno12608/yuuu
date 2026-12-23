@@ -7,7 +7,7 @@ export const SPORT_CHANNELS: SportChannel[] = [
     id: 'football',
     name: 'Football',
     shortName: 'Football',
-    tagline: 'Premier League, Champions League, La Liga, Serie A and international fixtures live inside Kino.',
+    tagline: 'Premier League, Champions League, La Liga, Serie A and international fixtures live inside IkBetaalJustNiksNET.',
     leagues: 'EPL · UCL · La Liga · Serie A',
     streamPath: 'football',
     backdropUrl: '/src/assets/images/sports_hero_stadium_1797888534025.jpg',

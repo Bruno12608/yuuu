@@ -481,7 +481,7 @@ export function NetflixImportModal({
               <Loader2 className="w-8 h-8 animate-spin text-[#F5F6F8] mx-auto" aria-hidden="true" />
               <div className="space-y-1">
                 <p className="text-base font-semibold text-[#F5F6F8]">
-                  Matching {targetProfile.name}&apos;s titles with Kino catalog...
+                  Matching {targetProfile.name}&apos;s titles with IkBetaalJustNiksNET catalog...
                 </p>
                 <p className="text-xs text-[#8A93A2]">
                   {matchProgress.done} of {matchProgress.total} checked · {matchProgress.matched} matched with posters &amp; genres

@@ -15,7 +15,7 @@ function detectNestedFrame(): boolean {
 export function SportsSiteFrame() {
   const desktopBridge = getKinoDesktop();
   const [reloadKey, setReloadKey] = useState(0);
-  const [blockPopups, setBlockPopups] = useState(true);
+  const [blockPopups, setBlockPopups] = useState(false);
   const useSandbox = Boolean(blockPopups && !desktopBridge);
   const [isNestedFrame] = useState<boolean>(() => detectNestedFrame());
   const [noticeDismissed, setNoticeDismissed] = useState(false);
@@ -35,7 +35,7 @@ export function SportsSiteFrame() {
       className="pt-[92px] md:pt-16 h-screen flex flex-col bg-[#07080B]"
       aria-label="Live Sports"
     >
-      {/* Slim control strip sitting directly below Kino's navigation bar */}
+      {/* Slim control strip sitting directly below IkBetaalJustNiksNET's navigation bar */}
       <div className="shrink-0 h-11 px-4 md:px-10 border-b border-white/[0.08] bg-[#0B0D12] flex items-center justify-between gap-3">
         <div className="flex items-center gap-2 min-w-0 text-xs text-[#A1A8B6]">
           <Globe className="w-3.5 h-3.5 shrink-0 text-[#707887]" aria-hidden="true" />
@@ -48,7 +48,7 @@ export function SportsSiteFrame() {
               type="button"
               onClick={() => void desktopBridge.openTvView(SPORTS_SITE_URL, { theater: false })}
               className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-md bg-white/[0.1] hover:bg-white/[0.18] text-xs font-medium text-[#F5F6F8] transition-colors cursor-pointer whitespace-nowrap"
-              title="Open tim-streams.com directly inside Kino Desktop's ad-blocked built-in browser"
+              title="Open tim-streams.com directly inside IkBetaalJustNiksNET Desktop's ad-blocked built-in browser"
             >
               <Tv className="w-3.5 h-3.5" aria-hidden="true" />
               <span className="hidden sm:inline">Built-in browser</span>
@@ -68,7 +68,7 @@ export function SportsSiteFrame() {
             }`}
             title={
               desktopBridge
-                ? 'Popups & redirects blocked natively by Kino Desktop'
+                ? 'Popups & redirects blocked natively by IkBetaalJustNiksNET Desktop'
                 : blockPopups
                   ? 'Ad popups, new tabs & redirects are blocked (click to turn off if the site refuses to play)'
                   : 'Popup blocker is off — click to block ad tabs & redirects'
@@ -103,11 +103,11 @@ export function SportsSiteFrame() {
             href={standaloneKinoUrl}
             target="_blank"
             rel="noopener noreferrer"
-            title="Open Kino in a standalone tab"
+            title="Open IkBetaalJustNiksNET in a standalone tab"
             className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md bg-[#F5F6F8] hover:bg-white text-xs font-semibold text-[#07080B] transition-colors whitespace-nowrap"
           >
             <Maximize2 className="w-3.5 h-3.5" aria-hidden="true" />
-            <span className="hidden sm:inline">Open Kino Full Tab</span>
+            <span className="hidden sm:inline">Open IkBetaalJustNiksNET Full Tab</span>
             <span className="sm:hidden">Full Tab</span>
           </a>
 
@@ -124,20 +124,20 @@ export function SportsSiteFrame() {
         </div>
       </div>
 
-      {/* Honest preview-only notice (hidden when Kino runs in its own browser tab) */}
+      {/* Honest preview-only notice (hidden when IkBetaalJustNiksNET runs in its own browser tab) */}
       {isNestedFrame && !noticeDismissed && (
         <div className="shrink-0 px-4 md:px-10 py-2 bg-[#12151D] border-b border-white/[0.08] flex items-center justify-between gap-3 text-xs text-[#C5CBD6]">
           <p className="leading-snug">
-            Popups, ad tabs, and redirects are blocked inside Kino&apos;s sports frame. Click{' '}
+            Popups, ad tabs, and redirects are blocked inside IkBetaalJustNiksNET&apos;s sports frame. Click{' '}
             <a
               href={standaloneKinoUrl}
               target="_blank"
               rel="noopener noreferrer"
               className="text-[#F5F6F8] font-medium underline underline-offset-2 hover:text-white"
             >
-              Open Kino Full Tab
+              Open IkBetaalJustNiksNET Full Tab
             </a>{' '}
-            if you want to escape the editor preview frame while keeping Kino&apos;s blocker active.
+            if you want to escape the editor preview frame while keeping IkBetaalJustNiksNET&apos;s blocker active.
           </p>
           <button
             type="button"

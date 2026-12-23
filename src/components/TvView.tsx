@@ -4,6 +4,7 @@ import {
   Check,
   Copy,
   ExternalLink,
+  KeyRound,
   LayoutGrid,
   Monitor,
   PictureInPicture2,
@@ -25,13 +26,12 @@ import { TvGids } from '@/src/components/TvGids';
 import { AnimatedTabs } from '@/src/components/ui/animated-tabs';
 import {
   DESKTOP_TV_SERVICES,
-  HERO_FEATURED_TV_LOGOS,
   LIVE_TV_CHANNELS,
   resolveTvLogo,
   type DesktopTvService,
   type TvChannel,
 } from '@/src/data/tvChannels';
-import { getKinoDesktop } from '@/src/lib/desktop';
+import { getKinoDesktop, type TvNetworkId, type TvVaultStatus } from '@/src/lib/desktop';
 import { isValidStreamUrl, parseM3uPlaylist } from '@/src/lib/m3u';
 import type { CustomStream, RecentTvEntry, TvReminder } from '@/src/types/media';
 
@@ -73,7 +73,7 @@ export function TvView({
   reopenChannel,
   onReopenHandled,
 }: TvViewProps) {
-  const [tvTab, setTvTab] = useState<'channels' | 'gids' | 'apps'>('channels');
+  const [tvTab, setTvTab] = useState<'channels' | 'gids' | 'apps'>('gids');
   const [groupFilter, setGroupFilter] = useState<'All' | TvChannel['group']>('All');
   const [desktopFilter, setDesktopFilter] = useState<'All' | DesktopTvService['network']>('All');
   const [activeChannel, setActiveChannel] = useState<{
@@ -86,7 +86,7 @@ export function TvView({
     logoPlate?: 'dark' | 'light';
   } | null>(null);
   const [tvIframeReloadNonce, setTvIframeReloadNonce] = useState(0);
-  const [tvBlockPopups, setTvBlockPopups] = useState(true);
+  const [tvBlockPopups, setTvBlockPopups] = useState(false);
 
   const [customStreams, setCustomStreams] = useState<CustomStream[]>(() => {
     try {
@@ -120,6 +120,67 @@ export function TvView({
   const [showFavPicker, setShowFavPicker] = useState(false);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const desktopBridge = getKinoDesktop();
+  const [vaultStatus, setVaultStatus] = useState<TvVaultStatus | null>(null);
+  const [editingNetwork, setEditingNetwork] = useState<TvNetworkId | null>(null);
+  const [credEmail, setCredEmail] = useState('');
+  const [credPassword, setCredPassword] = useState('');
+  const [credError, setCredError] = useState<string | null>(null);
+  const [credSaving, setCredSaving] = useState(false);
+
+  const refreshVaultStatus = async () => {
+    if (!desktopBridge?.getTvVaultStatus) return;
+    try {
+      const status = await desktopBridge.getTvVaultStatus();
+      setVaultStatus(status);
+    } catch {
+      // Ignore bridge errors
+    }
+  };
+
+  useEffect(() => {
+    if (!desktopBridge?.getTvVaultStatus) return;
+    let active = true;
+    const load = () => {
+      desktopBridge
+        .getTvVaultStatus?.()
+        .then((status) => {
+          if (active) setVaultStatus(status);
+        })
+        .catch(() => {});
+    };
+    load();
+    const unsub = desktopBridge.onTvState((state) => {
+      if (!state.open) load();
+    });
+    return () => {
+      active = false;
+      unsub();
+    };
+  }, [desktopBridge]);
+
+  const handleSaveCredential = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!editingNetwork || !desktopBridge?.saveTvCredential) return;
+    setCredError(null);
+    setCredSaving(true);
+    try {
+      const res = await desktopBridge.saveTvCredential({
+        network: editingNetwork,
+        email: credEmail.trim(),
+        password: credPassword,
+      });
+      if (!res.ok) {
+        setCredError(res.error || 'Could not save credentials.');
+        return;
+      }
+      setCredPassword('');
+      setCredEmail('');
+      setEditingNetwork(null);
+      await refreshVaultStatus();
+    } finally {
+      setCredSaving(false);
+    }
+  };
 
   const handleOpenDesktopService = async (
     service: Pick<DesktopTvService, 'url' | 'autoSelect' | 'autoPlay'> &
@@ -155,7 +216,7 @@ export function TvView({
       return;
     }
 
-    // Play.tv allows embedding — open right inside Kino's in-app TV theater.
+    // Play.tv allows embedding — open right inside IkBetaalJustNiksNET's in-app TV theater.
     // VRT MAX & VTM GO enforce X-Frame-Options DENY/SAMEORIGIN + DRM login, so show a clean in-app card instead of a broken blank frame.
     let canEmbedInBrowser = false;
     try {
@@ -258,8 +319,6 @@ export function TvView({
     return DESKTOP_TV_SERVICES.filter((svc) => svc.network === desktopFilter);
   }, [desktopFilter]);
 
-  const featuredChannel = LIVE_TV_CHANNELS[0];
-
   const handleOpenChannel = (ch: TvChannel) => {
     onRecordTvWatch?.({
       key: `tv:${ch.id}`,
@@ -311,24 +370,6 @@ export function TvView({
       logoUrl: resolved?.logoUrl,
       logoPlate: resolved?.logoPlate,
     });
-  };
-
-  const handleHeroLogoClick = (id: string) => {
-    const liveMatch = LIVE_TV_CHANNELS.find((c) => c.id === id);
-    if (liveMatch) {
-      handleOpenChannel(liveMatch);
-      return;
-    }
-    const deskMatch = DESKTOP_TV_SERVICES.find((s) => s.id === id);
-    if (deskMatch) {
-      if (desktopBridge) {
-        handleOpenDesktopService(deskMatch);
-      } else {
-        setTvTab('channels');
-        setDesktopFilter(deskMatch.network);
-        document.getElementById('tv-desktop-channels')?.scrollIntoView({ behavior: 'smooth' });
-      }
-    }
   };
 
   const handleAddStream = (e: React.FormEvent) => {
@@ -441,17 +482,17 @@ export function TvView({
   }, [allBroadcasts, favoriteIds]);
 
   return (
-    <div className="pb-24 space-y-12">
-      {/* Favorite TV Broadcasts Strip at the top of TV */}
+    <div className="pb-24 space-y-6">
+      {/* Favorite TV Channels Bar at the very top of TV */}
       <section
         aria-labelledby="tv-favorites-title"
-        className="w-full border-b border-white/[0.08] bg-[linear-gradient(180deg,rgba(12,15,24,0.96)_0%,rgba(6,8,12,0.96)_100%)] pt-20 pb-5 relative overflow-hidden"
+        className="w-full border-b border-white/[0.08] bg-[linear-gradient(180deg,rgba(12,15,24,0.96)_0%,rgba(6,8,12,0.96)_100%)] pt-20 pb-4 relative overflow-hidden"
       >
         <div
           aria-hidden="true"
           className="pointer-events-none absolute inset-0 bg-[radial-gradient(ellipse_50%_100%_at_12%_0%,rgba(245,158,11,0.09),transparent_70%)]"
         />
-        <div className="relative z-10 max-w-[1440px] mx-auto px-5 md:px-10 space-y-3.5">
+        <div className="relative z-10 max-w-[1600px] mx-auto px-5 md:px-8 space-y-3">
           <div className="flex flex-wrap items-center justify-between gap-3">
             <div className="flex items-center gap-2.5 min-w-0">
               <span className="w-7 h-7 rounded-lg bg-amber-400/15 ring-1 ring-amber-400/30 flex items-center justify-center shrink-0">
@@ -597,152 +638,55 @@ export function TvView({
           )}
         </div>
       </section>
-      {/* Authentic Broadcast Wall Hero featuring real official station logos */}
-      <section
-        className="relative w-full overflow-hidden border-b border-white/[0.07] bg-[#07090E]"
-        aria-label="Live TV Hub"
-      >
-        <div
-          aria-hidden="true"
-          className="absolute inset-0 bg-[radial-gradient(ellipse_70%_70%_at_75%_35%,rgba(80,105,165,0.16),transparent_68%),radial-gradient(ellipse_55%_60%_at_15%_20%,rgba(255,255,255,0.04),transparent_65%)]"
-        />
-
-        <div className="relative z-10 max-w-[1440px] mx-auto px-5 md:px-10 py-10 md:py-14 grid grid-cols-1 lg:grid-cols-12 gap-10 lg:gap-12 items-center">
-          <div className="lg:col-span-6 space-y-5">
-            <div className="flex flex-wrap items-center gap-2.5 text-xs md:text-sm text-[#A4ACBC] tabular-nums">
-              <span className="inline-flex items-center gap-2 text-[#F5F6F8] font-medium">
-                <span className="kino-live-dot" aria-hidden="true" />
-                <span>Live TV</span>
-              </span>
-              <span aria-hidden="true" className="text-white/25">
-                ·
-              </span>
-              <span>Belgium &amp; Netherlands</span>
-              <span aria-hidden="true" className="text-white/25">
-                ·
-              </span>
-              <span>{LIVE_TV_CHANNELS.length + DESKTOP_TV_SERVICES.length} Channels</span>
-            </div>
-
-            <h1 className="font-display text-4xl sm:text-5xl lg:text-6xl font-bold tracking-tight text-[#F5F6F8] leading-[1.05] text-balance">
-              Every channel in one place
-            </h1>
-
-            <p className="text-sm md:text-base text-[#A4ACBC] leading-relaxed max-w-xl">
-              Watch free open live feeds directly inside IkBetaalJustNiksNET—including VRT Radio TV studios, Qmusic Live, Kanaal Z, and regional Dutch &amp; Belgian broadcasters—plus VTM GO, VRT MAX, and Play with the live TV Gids.
-            </p>
-
-            <div className="flex flex-wrap items-center gap-3 pt-2">
-              <button
-                type="button"
-                onClick={() => handleOpenChannel(featuredChannel)}
-                className="kino-btn-primary inline-flex items-center gap-2.5 px-6 py-3 text-sm font-semibold rounded-full whitespace-nowrap shrink-0 cursor-pointer"
-              >
-                <Play className="w-4 h-4 fill-current" aria-hidden="true" />
-                <span>Watch {featuredChannel.name}</span>
-              </button>
-
-              <button
-                type="button"
-                onClick={() => {
-                  setTvTab('gids');
-                  document.getElementById('tv-content')?.scrollIntoView({ behavior: 'smooth' });
-                }}
-                className="kino-btn-glass inline-flex items-center gap-2 px-5 py-3 text-sm font-medium rounded-full whitespace-nowrap shrink-0 cursor-pointer"
-              >
-                <CalendarDays className="w-4 h-4" aria-hidden="true" />
-                <span>TV Gids</span>
-              </button>
-
-              <button
-                type="button"
-                onClick={() => {
-                  setTvTab('apps');
-                  document.getElementById('tv-content')?.scrollIntoView({ behavior: 'smooth' });
-                }}
-                className="kino-btn-glass inline-flex items-center gap-2 px-5 py-3 text-sm font-medium rounded-full whitespace-nowrap shrink-0 cursor-pointer"
-              >
-                <LayoutGrid className="w-4 h-4 text-indigo-300" aria-hidden="true" />
-                <span>TV Apps</span>
-              </button>
-
-              <button
-                type="button"
-                onClick={() => {
-                  setTvTab('channels');
-                  document.getElementById('tv-channels')?.scrollIntoView({ behavior: 'smooth' });
-                }}
-                className="kino-btn-glass inline-flex items-center gap-2 px-5 py-3 text-sm font-medium rounded-full whitespace-nowrap shrink-0 cursor-pointer"
-              >
-                <Tv className="w-4 h-4" aria-hidden="true" />
-                <span>Browse All</span>
-              </button>
-            </div>
-          </div>
-
-          {/* Real official broadcaster logo showcase grid */}
-          <div className="lg:col-span-6 grid grid-cols-3 sm:grid-cols-4 gap-3">
-            {HERO_FEATURED_TV_LOGOS.map((item) => (
-              <button
-                key={item.id}
-                type="button"
-                onClick={() => handleHeroLogoClick(item.id)}
-                title={`Open ${item.name}`}
-                aria-label={`Open ${item.name}`}
-                className="kino-tile group h-20 rounded-2xl bg-[#10131B]/85 backdrop-blur-sm px-3.5 py-3 flex items-center justify-center cursor-pointer hover:-translate-y-0.5"
-              >
-                <ChannelLogo
-                  logoUrl={item.logoUrl}
-                  logoPlate={item.logoPlate}
-                  name={item.name}
-                  size="sm"
-                  className={`!w-full !h-full !max-w-[110px] !p-1.5 group-hover:scale-105 ${
-                    item.logoPlate === 'light'
-                      ? '!rounded-lg !bg-[#F5F6F8]/[0.96]'
-                      : '!bg-transparent !ring-0'
-                  }`}
-                />
-              </button>
-            ))}
-          </div>
-        </div>
-      </section>
-
-      {/* Channels vs TV Gids View Switcher */}
+      {/* Primary TV Content — TV Gids is the first and largest centerpiece directly below Favorites */}
       <section
         id="tv-content"
-        className="max-w-[1440px] mx-auto px-5 md:px-10 -mt-4 relative z-10 scroll-mt-24 space-y-6"
+        className="max-w-[1600px] mx-auto px-5 md:px-8 relative z-10 scroll-mt-24 space-y-5"
       >
-        <div className="flex flex-wrap items-center justify-between gap-4 border-b border-white/[0.08] pb-4">
-          <AnimatedTabs
-            layoutId="tv-section-tab"
-            ariaLabel="TV section view"
-            size="md"
-            value={tvTab}
-            onChange={setTvTab}
-            tabs={[
-              { id: 'channels', label: 'Live Channels' },
-              {
-                id: 'gids',
-                label: 'TV Gids',
-                icon: <CalendarDays className="w-4 h-4" aria-hidden="true" />,
-              },
-              {
-                id: 'apps',
-                label: 'Apps',
-                icon: <LayoutGrid className="w-4 h-4" aria-hidden="true" />,
-              },
-            ]}
-          />
+        <div className="flex flex-wrap items-center justify-between gap-4 border-b border-white/[0.08] pb-3.5">
+          <div className="flex flex-wrap items-center gap-4 min-w-0">
+            <h1 className="font-display text-2xl sm:text-3xl font-bold tracking-tight text-[#F5F6F8] leading-none">
+              {tvTab === 'gids' ? 'TV Gids' : tvTab === 'apps' ? 'TV Apps' : 'Live Channels'}
+            </h1>
+            <AnimatedTabs
+              layoutId="tv-section-tab"
+              ariaLabel="TV section view"
+              size="md"
+              value={tvTab}
+              onChange={setTvTab}
+              tabs={[
+                {
+                  id: 'gids',
+                  label: 'TV Gids',
+                  icon: <CalendarDays className="w-4 h-4" aria-hidden="true" />,
+                },
+                {
+                  id: 'channels',
+                  label: 'Live Channels',
+                  icon: <Tv className="w-4 h-4" aria-hidden="true" />,
+                },
+                {
+                  id: 'apps',
+                  label: 'Apps',
+                  icon: <LayoutGrid className="w-4 h-4" aria-hidden="true" />,
+                },
+              ]}
+            />
+          </div>
 
           {tvTab === 'gids' && (
             <p className="text-xs text-[#8A93A2] tabular-nums">
-              Belgian broadcast schedule · Yesterday through upcoming{reminders.length > 0 ? ` · ${reminders.length} reminder${reminders.length === 1 ? '' : 's'} set` : ''}
+              Click any show to watch live instantly{reminders.length > 0 ? ` · ${reminders.length} reminder${reminders.length === 1 ? '' : 's'} set` : ''}
             </p>
           )}
           {tvTab === 'apps' && (
             <p className="text-xs text-[#8A93A2]">
               Open on-demand libraries directly — no live channel required
+            </p>
+          )}
+          {tvTab === 'channels' && (
+            <p className="text-xs text-[#8A93A2] tabular-nums">
+              {LIVE_TV_CHANNELS.length + DESKTOP_TV_SERVICES.length} Belgian &amp; Dutch channels
             </p>
           )}
         </div>
@@ -934,7 +878,7 @@ export function TvView({
                 Direct Live Channels
               </h2>
               <p className="text-xs text-[#8A93A2]">
-                Streams natively inside Kino&apos;s built-in player
+                Streams natively inside IkBetaalJustNiksNET&apos;s built-in player
               </p>
             </div>
 
@@ -1054,8 +998,8 @@ export function TvView({
               </h2>
               <p className="text-xs text-[#8A93A2]">
                 {desktopBridge
-                  ? 'Opens directly inside Kino Desktop with persistent login sessions.'
-                  : 'Sign in once inside Kino Desktop to watch all DRM-protected Belgian networks.'}
+                  ? 'Opens directly inside IkBetaalJustNiksNET Desktop with persistent login sessions.'
+                  : 'Sign in once inside IkBetaalJustNiksNET Desktop to watch all DRM-protected Belgian networks.'}
               </p>
             </div>
 
@@ -1096,10 +1040,167 @@ export function TvView({
             </div>
           </div>
 
+          {desktopBridge && vaultStatus && (
+            <div className="kino-panel p-4 md:p-5 rounded-2xl space-y-4 border border-white/[0.08]">
+              <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
+                <div className="space-y-1 max-w-xl">
+                  <p className="text-sm font-semibold text-[#F5F6F8] flex items-center gap-2">
+                    <KeyRound className="w-4 h-4 text-emerald-300 shrink-0" aria-hidden="true" />
+                    <span>Auto-Login &amp; Saved Sessions (OS Keychain)</span>
+                  </p>
+                  <p className="text-xs text-[#8A93A2] leading-relaxed">
+                    IkBetaalJustNiksNET keeps your TV browser session alive in memory and on disk. Save a broadcaster login once to your computer&apos;s OS Keychain so IkBetaalJustNiksNET fills it back in automatically if a session ever expires—nothing is sent to Firebase or any server.
+                  </p>
+                </div>
+                <div className="flex flex-wrap items-center gap-2 shrink-0">
+                  {(
+                    [
+                      { id: 'vtm' as const, label: 'VTM GO', url: 'https://www.vtmgo.be/', entry: vaultStatus.vtm },
+                      { id: 'vrt' as const, label: 'VRT MAX', url: 'https://www.vrt.be/vrtmax/', entry: vaultStatus.vrt },
+                      { id: 'play' as const, label: 'Play', url: 'https://www.play.tv/', entry: vaultStatus.play },
+                    ]
+                  ).map((acct) => (
+                    <div
+                      key={acct.id}
+                      className="inline-flex items-center gap-2 rounded-full bg-[#0A0C12] border border-white/[0.1] px-3 py-1.5 text-xs"
+                    >
+                      <span
+                        className={`w-2 h-2 rounded-full shrink-0 ${
+                          acct.entry.sessionActive
+                            ? 'bg-emerald-400'
+                            : acct.entry.saved
+                              ? 'bg-sky-400'
+                              : 'bg-white/25'
+                        }`}
+                        aria-hidden="true"
+                      />
+                      <button
+                        type="button"
+                        onClick={() => void desktopBridge.openTvView(acct.url, { theater: false })}
+                        className="text-[#F5F6F8] hover:text-white font-medium cursor-pointer whitespace-nowrap"
+                        title={
+                          acct.entry.saved && acct.entry.emailHint
+                            ? `Auto-login saved (${acct.entry.emailHint})`
+                            : `Open ${acct.label} inside IkBetaalJustNiksNET Desktop`
+                        }
+                      >
+                        {acct.label} ·{' '}
+                        {acct.entry.sessionActive
+                          ? 'Signed in'
+                          : acct.entry.saved
+                            ? 'Auto-login'
+                            : 'Not set'}
+                      </button>
+                      {vaultStatus.encryptionAvailable && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setCredError(null);
+                            setCredEmail('');
+                            setCredPassword('');
+                            setEditingNetwork((cur) => (cur === acct.id ? null : acct.id));
+                          }}
+                          className="text-[11px] text-[#8A93A2] hover:text-[#F5F6F8] underline cursor-pointer"
+                        >
+                          {acct.entry.saved ? 'Update' : 'Save'}
+                        </button>
+                      )}
+                      {(acct.entry.saved || acct.entry.sessionActive) && (
+                        <button
+                          type="button"
+                          onClick={async () => {
+                            if (acct.entry.saved) {
+                              await desktopBridge.deleteTvCredential?.(acct.id);
+                            }
+                            if (acct.entry.sessionActive) {
+                              await desktopBridge.clearTvSession?.(acct.id);
+                            }
+                            await refreshVaultStatus();
+                          }}
+                          aria-label={`Forget ${acct.label} login`}
+                          title={`Forget saved ${acct.label} login & sign out`}
+                          className="text-[#707887] hover:text-red-300 cursor-pointer"
+                        >
+                          <X className="w-3 h-3" aria-hidden="true" />
+                        </button>
+                      )}
+                    </div>
+                  ))}
+                </div>
+              </div>
+
+              {!vaultStatus.encryptionAvailable && (
+                <p className="text-xs text-amber-200/90">
+                  OS Keychain encryption is unavailable on this system, so auto-login vault storage is disabled. Your normal browser login session still stays saved on disk.
+                </p>
+              )}
+
+              {editingNetwork && (
+                <form
+                  onSubmit={handleSaveCredential}
+                  className="pt-3 border-t border-white/[0.08] grid grid-cols-1 md:grid-cols-12 gap-3 items-center"
+                >
+                  <div className="md:col-span-2 text-xs font-medium text-[#D1D6E0]">
+                    {editingNetwork === 'vtm'
+                      ? 'VTM GO'
+                      : editingNetwork === 'vrt'
+                        ? 'VRT MAX'
+                        : 'Play'}{' '}
+                    login
+                  </div>
+                  <input
+                    type="email"
+                    required
+                    autoComplete="off"
+                    value={credEmail}
+                    onChange={(e) => setCredEmail(e.target.value)}
+                    placeholder="Email address"
+                    aria-label="Broadcaster email"
+                    className="kino-input md:col-span-4 px-3 py-2 rounded-lg text-xs text-[#F5F6F8] placeholder:text-[#707887]"
+                  />
+                  <input
+                    type="password"
+                    required
+                    autoComplete="new-password"
+                    value={credPassword}
+                    onChange={(e) => setCredPassword(e.target.value)}
+                    placeholder="Password (encrypted in OS Keychain)"
+                    aria-label="Broadcaster password"
+                    className="kino-input md:col-span-4 px-3 py-2 rounded-lg text-xs text-[#F5F6F8] placeholder:text-[#707887]"
+                  />
+                  <div className="md:col-span-2 flex items-center gap-2 justify-end">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setEditingNetwork(null);
+                        setCredEmail('');
+                        setCredPassword('');
+                        setCredError(null);
+                      }}
+                      className="kino-btn-glass px-3 py-2 rounded-lg text-xs cursor-pointer"
+                    >
+                      Cancel
+                    </button>
+                    <button
+                      type="submit"
+                      disabled={credSaving}
+                      className="kino-btn-primary px-3.5 py-2 rounded-lg text-xs font-semibold cursor-pointer disabled:opacity-50"
+                    >
+                      {credSaving ? 'Saving…' : 'Save'}
+                    </button>
+                  </div>
+                  {credError && (
+                    <p className="md:col-span-12 text-xs text-red-300">{credError}</p>
+                  )}
+                </form>
+              )}
+            </div>
+          )}
+
           {!desktopBridge && showDesktopGuide && (
             <div className="kino-panel p-5 rounded-2xl space-y-3">
               <p className="text-sm text-[#D1D6E0] leading-relaxed">
-                Standard web browsers block <span className="font-mono text-[#F5F6F8]">vtmgo.be</span>, <span className="font-mono text-[#F5F6F8]">vrt.be</span>, and <span className="font-mono text-[#F5F6F8]">play.tv</span> inside iframes. Run Kino&apos;s built-in Electron desktop wrapper on your computer to open them inside Kino with persistent login sessions (full steps in <span className="font-mono text-[#F5F6F8]">electron/README.md</span>):
+                <span className="font-mono text-[#F5F6F8]">play.tv</span> opens right inside IkBetaalJustNiksNET&apos;s browser player, while <span className="font-mono text-[#F5F6F8]">vtmgo.be</span> and <span className="font-mono text-[#F5F6F8]">vrt.be</span> block iframes and require DRM. Run IkBetaalJustNiksNET&apos;s Electron desktop wrapper to play every Belgian network inside IkBetaalJustNiksNET and stay signed in locally (full steps in <span className="font-mono text-[#F5F6F8]">electron/README.md</span>):
               </p>
               <div className="flex flex-wrap items-center gap-2">
                 <code className="px-3.5 py-2 rounded-lg bg-[#06070A] border border-white/10 font-mono text-xs text-[#F5F6F8] break-all">
@@ -1140,7 +1241,7 @@ export function TvView({
                     <span className="text-[#D1D6E0]">{svc.network}</span>
                     <div className="flex items-center gap-2">
                       <span className="text-white/60">
-                        {desktopBridge || svc.network === 'Play' ? 'In Kino' : 'Watch'}
+                        {desktopBridge || svc.network === 'Play' ? 'In IkBetaalJustNiksNET' : 'Watch'}
                       </span>
                       <button
                         type="button"
@@ -1202,7 +1303,7 @@ export function TvView({
                 My TV Streams
               </h2>
               <p className="text-xs text-[#8A93A2]">
-                Add any public .m3u8 / .mp4 live TV stream or import an .m3u playlist to watch natively inside Kino.
+                Add any public .m3u8 / .mp4 live TV stream or import an .m3u playlist to watch natively inside IkBetaalJustNiksNET.
               </p>
             </div>
 
@@ -1457,14 +1558,14 @@ export function TvView({
                     referrerPolicy="strict-origin-when-cross-origin"
                     sandbox={
                       tvBlockPopups
-                        ? 'allow-scripts allow-same-origin allow-presentation'
+                        ? 'allow-scripts allow-same-origin allow-forms allow-presentation'
                         : undefined
                     }
                     className="w-full h-full border-0 bg-[#0B0C10]"
                   />
                 </div>
               ) : activeChannel.mode === 'external-blocked' ? (
-                <div className="max-w-lg w-full rounded-3xl bg-[#10131C] border border-white/[0.1] p-8 text-center space-y-5">
+                <div className="max-w-xl w-full rounded-3xl bg-[#10131C] border border-white/[0.1] p-8 text-center space-y-5">
                   <div className="flex justify-center">
                     <ChannelLogo
                       logoUrl={activeChannel.logoUrl}
@@ -1478,27 +1579,40 @@ export function TvView({
                       {activeChannel.name}
                     </h3>
                     <p className="text-sm text-[#A1A8B6] leading-relaxed">
-                      {activeChannel.network} blocks browser iframe embedding and requires its own DRM login, so it cannot render directly inside a web frame. Pick one of the 18 in-app live channels in the drawer, paste a direct <code className="font-mono text-[#F5F6F8]">.m3u8</code> link, or open {activeChannel.network} directly.
+                      Google Chrome refuses to embed <span className="text-[#F5F6F8] font-medium">{activeChannel.network}</span> inside any website iframe because the broadcaster blocks framing (<code className="font-mono text-[#D1D6E0]">X-Frame-Options</code>) and requires Widevine DRM login. To watch it <strong className="text-[#F5F6F8]">inside IkBetaalJustNiksNET</strong> with saved auto-login, run IkBetaalJustNiksNET Desktop (Electron).
                     </p>
                   </div>
+                  <div className="flex flex-wrap items-center justify-center gap-2 pt-1">
+                    <code className="px-3 py-1.5 rounded-lg bg-[#06070A] border border-white/10 font-mono text-[11px] text-[#F5F6F8] break-all">
+                      {desktopLaunchCmd}
+                    </code>
+                    <button
+                      type="button"
+                      onClick={handleCopyDesktopCmd}
+                      className="kino-btn-glass inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium cursor-pointer"
+                    >
+                      {copiedCmd ? <Check className="w-3.5 h-3.5 text-emerald-400" /> : <Copy className="w-3.5 h-3.5" />}
+                      <span>{copiedCmd ? 'Copied' : 'Copy'}</span>
+                    </button>
+                  </div>
                   <div className="flex flex-wrap items-center justify-center gap-3 pt-1">
+                    <button
+                      type="button"
+                      onClick={() => setShowChannelDrawer(true)}
+                      className="kino-btn-primary inline-flex items-center gap-2 px-5 py-2.5 rounded-full text-sm font-semibold cursor-pointer"
+                    >
+                      <Tv className="w-4 h-4" aria-hidden="true" />
+                      <span>In-App Live Channels (18)</span>
+                    </button>
                     <a
                       href={activeChannel.url}
                       target="_blank"
                       rel="noopener noreferrer"
-                      className="kino-btn-primary inline-flex items-center gap-2 px-5 py-2.5 rounded-full text-sm font-semibold"
+                      className="kino-btn-glass inline-flex items-center gap-2 px-5 py-2.5 rounded-full text-sm font-medium"
                     >
-                      <span>Open {activeChannel.network}</span>
+                      <span>Open in Chrome Tab</span>
                       <ExternalLink className="w-4 h-4" aria-hidden="true" />
                     </a>
-                    <button
-                      type="button"
-                      onClick={() => setShowChannelDrawer(true)}
-                      className="kino-btn-glass inline-flex items-center gap-2 px-5 py-2.5 rounded-full text-sm font-medium cursor-pointer"
-                    >
-                      <Tv className="w-4 h-4" aria-hidden="true" />
-                      <span>In-App Channels</span>
-                    </button>
                   </div>
                 </div>
               ) : (

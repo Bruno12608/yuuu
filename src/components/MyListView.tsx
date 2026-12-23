@@ -34,7 +34,7 @@ interface MyListViewProps {
 }
 
 const UBLOCK_FILTERS_KEY = 'kino.ublock.filters.v1';
-const DEFAULT_UBLOCK_FILTERS = `! Kino custom uBlock Origin rules (Firefox 128+)
+const DEFAULT_UBLOCK_FILTERS = `! IkBetaalJustNiksNET custom uBlock Origin rules (Firefox 128+)
 ! Paste into uBlock Origin -> Dashboard -> My filters
 ||urlmidi.com$domain=urlmidi.com,doc,replace=/<iframe .*src="(.+?)".*<\\/iframe>/<meta http-equiv="refresh" content="0; url=\\$1">/`;
 

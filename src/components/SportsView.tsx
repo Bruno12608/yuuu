@@ -650,7 +650,7 @@ export function SportsView({ onWatchMatch, onWatchCustomStream }: SportsViewProp
               My Direct Streams
             </h2>
             <p className="text-xs text-[#8A93A2]">
-              Play any direct .m3u8 / .mp4 link or M3U playlist natively inside Kino with zero iframes.
+              Play any direct .m3u8 / .mp4 link or M3U playlist natively inside IkBetaalJustNiksNET with zero iframes.
             </p>
           </div>
 

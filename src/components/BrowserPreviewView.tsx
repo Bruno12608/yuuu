@@ -140,7 +140,7 @@ export function BrowserPreviewView() {
   return (
     <section
       className="pt-16 min-h-screen flex flex-col bg-[#07080B] text-[#F5F6F8]"
-      aria-label="Kino Built-in Browser Preview"
+      aria-label="IkBetaalJustNiksNET Built-in Browser Preview"
     >
       {/* Navigation bar mirroring tvOS BrowserView.swift */}
       <div className="shrink-0 px-4 md:px-8 py-3 bg-[#0B0D12] border-b border-white/[0.08] space-y-2.5">
@@ -225,7 +225,7 @@ export function BrowserPreviewView() {
               }`}
               title={
                 desktopBridge
-                  ? 'Popups & redirects blocked natively by Kino Desktop'
+                  ? 'Popups & redirects blocked natively by IkBetaalJustNiksNET Desktop'
                   : strictSandbox
                     ? 'Ad popups, new tabs & redirects are blocked (click to turn off if a site refuses to load)'
                     : 'Popup blocker is off — click to block ad tabs & redirects'
@@ -297,7 +297,7 @@ export function BrowserPreviewView() {
             This site blocks standard web iframes inside a browser preview. On your sideloaded{' '}
             <strong className="text-[#F5F6F8]">Apple TV (tvOS)</strong> build it opens in tvOS&apos;s private{' '}
             <code className="font-mono text-[#FFD400]">WKWebView</code> directly without an iframe — or in{' '}
-            <strong className="text-[#F5F6F8]">Kino Desktop (Electron)</strong> with stealth DRM.
+            <strong className="text-[#F5F6F8]">IkBetaalJustNiksNET Desktop (Electron)</strong> with stealth DRM.
           </span>
           <a
             href={activeUrl}

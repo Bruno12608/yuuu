@@ -1,5 +1,8 @@
 import express, { type Request, type Response as ExpressResponse } from 'express';
 import dotenv from 'dotenv';
+import dns from 'node:dns/promises';
+import net from 'node:net';
+import { Readable } from 'node:stream';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import zlib from 'zlib';
@@ -23,33 +26,93 @@ const CINEMETA_META_BASE = 'https://v3-cinemeta.strem.io';
 const OFFSIDE_API_BASE = 'https://offside.st/api/v1/public';
 const PPV_API_URL = 'https://api.ppv.st/api/streams';
 const STRMFREE_API_URL = 'https://strmfree.st/api/v1/streams';
-const OFFSIDE_CACHE_TTL_MS = 30 * 1000;
-const DIRECTORY_FEED_TTL_MS = 60 * 1000;
+const OFFSIDE_CACHE_TTL_MS = 60 * 1000;
+const DIRECTORY_FEED_TTL_MS = 2 * 60 * 1000;
+const DIRECTORY_STALE_TTL_MS = 30 * 60 * 1000;
+const SCORES_CACHE_TTL_MS = 60 * 1000;
+const SCORES_STALE_TTL_MS = 15 * 60 * 1000;
+const UPSTREAM_SPORTS_TIMEOUT_MS = 5000;
 
 interface CacheEntry<T> {
   value: T;
   expiresAt: number;
+  staleUntil?: number;
 }
 
 const cache = new Map<string, CacheEntry<unknown>>();
+const inflightCache = new Map<string, Promise<unknown>>();
 const CACHE_TTL_MS = 15 * 60 * 1000;
 
 function getCached<T>(key: string): T | null {
   const entry = cache.get(key);
   if (!entry) return null;
-  if (Date.now() > entry.expiresAt) {
-    cache.delete(key);
+  const now = Date.now();
+  if (now > entry.expiresAt) {
+    if (!entry.staleUntil || now > entry.staleUntil) {
+      cache.delete(key);
+    }
     return null;
   }
   return entry.value as T;
 }
 
-function setCached<T>(key: string, value: T, ttlMs = CACHE_TTL_MS): void {
+function setCached<T>(key: string, value: T, ttlMs = CACHE_TTL_MS, staleTtlMs = 0): void {
   if (cache.size > 400) {
     const firstKey = cache.keys().next().value;
     if (firstKey) cache.delete(firstKey);
   }
-  cache.set(key, { value, expiresAt: Date.now() + ttlMs });
+  const now = Date.now();
+  cache.set(key, {
+    value,
+    expiresAt: now + ttlMs,
+    staleUntil: staleTtlMs > ttlMs ? now + staleTtlMs : undefined,
+  });
+}
+
+async function swrCached<T>(
+  key: string,
+  freshTtlMs: number,
+  staleTtlMs: number,
+  loader: () => Promise<T>,
+  shouldCache: (val: T) => boolean = () => true,
+): Promise<T> {
+  const now = Date.now();
+  const entry = cache.get(key) as CacheEntry<T> | undefined;
+
+  if (entry && now <= entry.expiresAt) {
+    return entry.value;
+  }
+
+  const startRefresh = (): Promise<T> => {
+    const existing = inflightCache.get(key) as Promise<T> | undefined;
+    if (existing) return existing;
+
+    const promise = (async () => {
+      try {
+        const value = await loader();
+        if (shouldCache(value)) {
+          setCached(key, value, freshTtlMs, staleTtlMs);
+          return value;
+        }
+        return entry ? entry.value : value;
+      } catch {
+        if (entry) return entry.value;
+        throw new Error(`SWR refresh failed for ${key}`);
+      } finally {
+        inflightCache.delete(key);
+      }
+    })();
+
+    inflightCache.set(key, promise);
+    return promise;
+  };
+
+  if (entry && entry.staleUntil && now <= entry.staleUntil) {
+    void startRefresh().catch(() => {});
+    return entry.value;
+  }
+
+  return startRefresh();
 }
 
 function parsePositiveInt(raw: unknown, max: number): number | null {
@@ -166,13 +229,14 @@ function toneForCategory(cat: string): [string, string] {
 }
 
 async function fetchPpvDirectoryItems(): Promise<DirectoryItem[]> {
-  const cacheKey = 'sports:dir:ppv';
-  const cached = getCached<DirectoryItem[]>(cacheKey);
-  if (cached) return cached;
-
-  try {
-    const resp = await fetchJsonWithTimeout(PPV_API_URL, { headers: { Accept: 'application/json' } }, 8000);
-    if (!resp.ok) return [];
+  return swrCached<DirectoryItem[]>(
+    'sports:dir:ppv',
+    DIRECTORY_FEED_TTL_MS,
+    DIRECTORY_STALE_TTL_MS,
+    async () => {
+      try {
+        const resp = await fetchJsonWithTimeout(PPV_API_URL, { headers: { Accept: 'application/json' } }, UPSTREAM_SPORTS_TIMEOUT_MS);
+        if (!resp.ok) return [];
     const data = (await resp.json()) as {
       streams?: Array<{
         category?: string;
@@ -269,21 +333,24 @@ async function fetchPpvDirectoryItems(): Promise<DirectoryItem[]> {
       }
     }
 
-    setCached(cacheKey, items, DIRECTORY_FEED_TTL_MS);
     return items;
   } catch {
     return [];
   }
+    },
+    (items) => items.length > 0,
+  ).catch(() => []);
 }
 
 async function fetchStrmFreeDirectoryItems(): Promise<DirectoryItem[]> {
-  const cacheKey = 'sports:dir:strmfree';
-  const cached = getCached<DirectoryItem[]>(cacheKey);
-  if (cached) return cached;
-
-  try {
-    const resp = await fetchJsonWithTimeout(STRMFREE_API_URL, { headers: { Accept: 'application/json' } }, 8000);
-    if (!resp.ok) return [];
+  return swrCached<DirectoryItem[]>(
+    'sports:dir:strmfree',
+    DIRECTORY_FEED_TTL_MS,
+    DIRECTORY_STALE_TTL_MS,
+    async () => {
+      try {
+        const resp = await fetchJsonWithTimeout(STRMFREE_API_URL, { headers: { Accept: 'application/json' } }, UPSTREAM_SPORTS_TIMEOUT_MS);
+        if (!resp.ok) return [];
     const data = (await resp.json()) as {
       streams?: Array<{
         id?: string;
@@ -348,11 +415,13 @@ async function fetchStrmFreeDirectoryItems(): Promise<DirectoryItem[]> {
       });
     }
 
-    setCached(cacheKey, items, DIRECTORY_FEED_TTL_MS);
     return items;
   } catch {
     return [];
   }
+    },
+    (items) => items.length > 0,
+  ).catch(() => []);
 }
 
 function sanitizeOffsideEmbedUrl(url: unknown): string | null {
@@ -466,53 +535,65 @@ function normalizeOffsideMatch(raw: unknown): OffsideMatchPayload | null {
 
 async function getOffsideMatchesCached(): Promise<OffsideCacheState> {
   const now = Date.now();
-  if (offsideCache.matches.length > 0 && now - offsideCache.fetchedAt < OFFSIDE_CACHE_TTL_MS) {
+  const hasCached = offsideCache.matches.length > 0;
+  if (hasCached && now - offsideCache.fetchedAt < OFFSIDE_CACHE_TTL_MS) {
     return offsideCache;
   }
   if (now < offsideCache.retryAfterUntil) {
     return offsideCache;
   }
-  if (offsideInflight) return offsideInflight;
 
-  offsideInflight = (async () => {
-    try {
-      const headers: Record<string, string> = { Accept: 'application/json' };
-      if (offsideCache.etag) headers['If-None-Match'] = offsideCache.etag;
+  const refresh = () => {
+    if (offsideInflight) return offsideInflight;
 
-      const resp = await fetchJsonWithTimeout(`${OFFSIDE_API_BASE}/matches`, { headers }, 8000);
-      if (resp.status === 304) {
+    offsideInflight = (async () => {
+      try {
+        const headers: Record<string, string> = { Accept: 'application/json' };
+        if (offsideCache.etag) headers['If-None-Match'] = offsideCache.etag;
+
+        const resp = await fetchJsonWithTimeout(`${OFFSIDE_API_BASE}/matches`, { headers }, UPSTREAM_SPORTS_TIMEOUT_MS);
+        if (resp.status === 304) {
+          offsideCache.fetchedAt = Date.now();
+          return offsideCache;
+        }
+        if (resp.status === 429 || resp.status === 503) {
+          const retryRaw = resp.headers.get('retry-after');
+          const retrySec = retryRaw && /^\d+$/.test(retryRaw.trim()) ? Number.parseInt(retryRaw.trim(), 10) : 30;
+          offsideCache.retryAfterUntil = Date.now() + Math.min(Math.max(retrySec, 10), 300) * 1000;
+          return offsideCache;
+        }
+        if (!resp.ok) {
+          return offsideCache;
+        }
+
+        const data = (await resp.json()) as { updated_at?: unknown; matches?: unknown[] };
+        const normalized = Array.isArray(data.matches)
+          ? data.matches.map(normalizeOffsideMatch).filter((x): x is OffsideMatchPayload => x !== null)
+          : [];
+
         offsideCache.fetchedAt = Date.now();
+        offsideCache.retryAfterUntil = 0;
+        offsideCache.etag = resp.headers.get('etag') || offsideCache.etag;
+        offsideCache.updatedAt = typeof data.updated_at === 'string' ? data.updated_at : new Date().toISOString();
+        offsideCache.matches = normalized;
         return offsideCache;
-      }
-      if (resp.status === 429 || resp.status === 503) {
-        const retryRaw = resp.headers.get('retry-after');
-        const retrySec = retryRaw && /^\d+$/.test(retryRaw.trim()) ? Number.parseInt(retryRaw.trim(), 10) : 30;
-        offsideCache.retryAfterUntil = Date.now() + Math.min(Math.max(retrySec, 10), 300) * 1000;
+      } catch {
         return offsideCache;
+      } finally {
+        offsideInflight = null;
       }
-      if (!resp.ok) {
-        return offsideCache;
-      }
+    })();
 
-      const data = (await resp.json()) as { updated_at?: unknown; matches?: unknown[] };
-      const normalized = Array.isArray(data.matches)
-        ? data.matches.map(normalizeOffsideMatch).filter((x): x is OffsideMatchPayload => x !== null)
-        : [];
+    return offsideInflight;
+  };
 
-      offsideCache.fetchedAt = Date.now();
-      offsideCache.retryAfterUntil = 0;
-      offsideCache.etag = resp.headers.get('etag') || offsideCache.etag;
-      offsideCache.updatedAt = typeof data.updated_at === 'string' ? data.updated_at : new Date().toISOString();
-      offsideCache.matches = normalized;
-      return offsideCache;
-    } catch {
-      return offsideCache;
-    } finally {
-      offsideInflight = null;
-    }
-  })();
+  if (hasCached) {
+    // Serve stale matches immediately while refreshing in the background
+    void refresh();
+    return offsideCache;
+  }
 
-  return offsideInflight;
+  return refresh();
 }
 
 function stripHtmlTags(input: unknown): string {
@@ -2003,10 +2084,19 @@ async function createApp() {
   app.disable('x-powered-by');
   app.use(express.json({ limit: '64kb' }));
 
-  app.use((_req: Request, res: ExpressResponse, next) => {
+  app.use((req: Request, res: ExpressResponse, next) => {
     res.setHeader('X-Content-Type-Options', 'nosniff');
     res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
     res.setHeader('Permissions-Policy', 'camera=(), microphone=(), geolocation=(), payment=(), usb=(), interest-cohort=()');
+    if (req.method === 'GET' && req.path.startsWith('/api/')) {
+      if (req.path === '/api/config' || req.path === '/api/top10' || req.path === '/api/recommendations' || req.path === '/api/title') {
+        res.setHeader('Cache-Control', 'public, max-age=300, stale-while-revalidate=600');
+      } else if (req.path === '/api/discover') {
+        res.setHeader('Cache-Control', 'public, max-age=180, stale-while-revalidate=300');
+      } else if (req.path === '/api/search') {
+        res.setHeader('Cache-Control', 'public, max-age=60, stale-while-revalidate=180');
+      }
+    }
     next();
   });
 
@@ -2018,7 +2108,71 @@ async function createApp() {
       moviesCatalogLive: true,
       catalogSource: auth ? 'tmdb' : 'cinemeta',
       playerOrigin: 'https://player.anthra.to',
+      vidfastOrigin: 'https://player.vidfast.vc',
     });
+  });
+
+  app.get('/api/vidfast/servers', async (_req: Request, res: ExpressResponse) => {
+    const fallback = [
+      { id: 'vRapid', name: 'vRapid', order: 0, description: 'Original audio, 4K?', audio: 'original', uptime: 100 },
+      { id: 'vBlaze', name: 'vBlaze', order: 1, description: 'Original audio, 4K?', audio: 'original', uptime: 100 },
+      { id: 'Cobra', name: 'Cobra', order: 2, description: 'Original audio', audio: 'original', uptime: 100 },
+      { id: 'Bravo', name: 'Bravo', order: 3, description: 'Original audio', audio: 'original', uptime: 100 },
+      { id: 'Delta', name: 'Delta', order: 4, description: 'Original audio', audio: 'original', uptime: 100 },
+    ];
+
+    const payload = await swrCached(
+      'vidfast:servers',
+      10 * 60 * 1000,
+      6 * 60 * 60 * 1000,
+      async () => {
+        try {
+          const resp = await fetchJsonWithTimeout(
+            'https://player.vidfast.vc/servers.json',
+            {
+              headers: {
+                Accept: 'application/json',
+                'User-Agent': 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36',
+              },
+            },
+            4000,
+          );
+          if (!resp.ok) return { servers: fallback, updatedAt: new Date().toISOString() };
+          const data = (await resp.json()) as {
+            servers?: Array<{
+              id?: string;
+              name?: string;
+              order?: number;
+              description?: string;
+              audio?: string;
+              uptime?: number | null;
+            }>;
+            updatedAt?: string;
+          };
+          const cleaned = Array.isArray(data.servers)
+            ? data.servers
+                .filter((s) => typeof (s.name || s.id) === 'string' && (s.name || s.id)!.trim().length > 0)
+                .map((s, idx) => ({
+                  id: String(s.id || s.name).trim(),
+                  name: String(s.name || s.id).trim(),
+                  order: typeof s.order === 'number' ? s.order : idx,
+                  description: typeof s.description === 'string' ? s.description : '',
+                  audio: typeof s.audio === 'string' ? s.audio : 'original',
+                  uptime: typeof s.uptime === 'number' ? s.uptime : null,
+                }))
+                .sort((a, b) => a.order - b.order)
+            : [];
+          if (cleaned.length === 0) return { servers: fallback, updatedAt: new Date().toISOString() };
+          return { servers: cleaned, updatedAt: data.updatedAt || new Date().toISOString() };
+        } catch {
+          return { servers: fallback, updatedAt: new Date().toISOString() };
+        }
+      },
+      (data) => data.servers.length > 0,
+    ).catch(() => ({ servers: fallback, updatedAt: new Date().toISOString() }));
+
+    res.setHeader('Cache-Control', 'public, max-age=300, stale-while-revalidate=900');
+    res.json(payload);
   });
 
   app.get('/api/title', async (req: Request, res: ExpressResponse) => {
@@ -2367,7 +2521,7 @@ async function createApp() {
       const wdSearchUrl = `https://www.wikidata.org/w/api.php?action=wbsearchentities&search=${encodeURIComponent(rawName)}&language=en&format=json&limit=5`;
       const wdSearchResp = await fetchJsonWithTimeout(
         wdSearchUrl,
-        { headers: { Accept: 'application/json', 'User-Agent': 'KinoStreamingApp/1.0' } },
+        { headers: { Accept: 'application/json', 'User-Agent': 'IkBetaalJustNiksNET/1.0' } },
         6000,
       );
       let personQid: string | null = null;
@@ -2403,7 +2557,7 @@ async function createApp() {
         const wdSparqlUrl = `https://query.wikidata.org/sparql?format=json&query=${encodeURIComponent(sparql)}`;
         const sparqlResp = await fetchJsonWithTimeout(
           wdSparqlUrl,
-          { headers: { Accept: 'application/sparql-results+json', 'User-Agent': 'KinoStreamingApp/1.0' } },
+          { headers: { Accept: 'application/sparql-results+json', 'User-Agent': 'IkBetaalJustNiksNET/1.0' } },
           8000,
         );
         if (sparqlResp.ok) {
@@ -3152,7 +3306,7 @@ async function createApp() {
     res.json(payload);
   });
 
-  app.get('/api/sports/directory', async (_req: Request, res: ExpressResponse) => {
+  const buildSportsDirectoryPayload = async () => {
     const [ppvItems, strmFreeItems, offsideState] = await Promise.all([
       fetchPpvDirectoryItems(),
       fetchStrmFreeDirectoryItems(),
@@ -3206,8 +3360,7 @@ async function createApp() {
       return (b.posterUrl ? 1 : 0) - (a.posterUrl ? 1 : 0) || a.title.localeCompare(b.title);
     });
 
-    res.setHeader('Cache-Control', 'public, max-age=30, stale-while-revalidate=60');
-    res.json({
+    return {
       updatedAt: new Date().toISOString(),
       counts: {
         total: items.length,
@@ -3219,7 +3372,339 @@ async function createApp() {
         offside: offsideItems.length,
       },
       items,
+    };
+  };
+
+  app.get('/api/sports/directory', async (_req: Request, res: ExpressResponse) => {
+    const payload = await swrCached(
+      'sports:directory:combined',
+      45 * 1000,
+      DIRECTORY_STALE_TTL_MS,
+      buildSportsDirectoryPayload,
+      (data) => data.items.length > 0,
+    ).catch(() => ({
+      updatedAt: new Date().toISOString(),
+      counts: { total: 0, live: 0, channels: 0, upcoming: 0, ppv: 0, strmfree: 0, offside: 0 },
+      items: [] as DirectoryItem[],
+    }));
+
+    res.setHeader('Cache-Control', 'public, max-age=30, stale-while-revalidate=90');
+    res.json(payload);
+  });
+
+  // --- Option 1: Live iptv-org Direct HLS Sports Channels (zero iframes, zero sandbox) ---
+  const IPTV_SPORTS_URL = 'https://iptv-org.github.io/iptv/categories/sports.m3u';
+  interface IptvSportsChannel {
+    id: string;
+    name: string;
+    url: string;
+    logoUrl: string | null;
+    group: string;
+    not247: boolean;
+  }
+
+  const parseIptvSportsM3u = (m3uText: string): IptvSportsChannel[] => {
+    const lines = m3uText.split(/\r?\n/);
+    const channels: IptvSportsChannel[] = [];
+    const seenUrls = new Set<string>();
+    let pending: { name: string; logoUrl: string | null; group: string; not247: boolean } | null = null;
+
+    for (let i = 0; i < lines.length; i++) {
+      const line = lines[i].trim();
+      if (!line) continue;
+      if (line.startsWith('#EXTINF')) {
+        const logoMatch = line.match(/tvg-logo="([^"]*)"/i);
+        const groupMatch = line.match(/group-title="([^"]*)"/i);
+        const commaIdx = line.lastIndexOf(',');
+        const rawName = (commaIdx >= 0 ? line.slice(commaIdx + 1) : 'Sports Channel').trim();
+        const not247 = /\[not 24\/7\]/i.test(rawName);
+        const cleanName = rawName.replace(/\s*\[(not 24\/7|geo-blocked)\]/gi, '').trim().slice(0, 100);
+        if (!cleanName || /\[geo-blocked\]/i.test(rawName)) {
+          pending = null;
+          continue;
+        }
+        let logoUrl: string | null = null;
+        if (logoMatch?.[1]) {
+          try {
+            const parsedLogo = new URL(logoMatch[1].trim());
+            if (parsedLogo.protocol === 'https:' || parsedLogo.protocol === 'http:') {
+              logoUrl = parsedLogo.toString();
+            }
+          } catch {
+            logoUrl = null;
+          }
+        }
+        pending = {
+          name: cleanName,
+          logoUrl,
+          group: (groupMatch?.[1] || 'Sports').trim().slice(0, 40) || 'Sports',
+          not247,
+        };
+      } else if (!line.startsWith('#') && pending) {
+        try {
+          const parsedStream = new URL(line);
+          if (
+            (parsedStream.protocol === 'https:' || parsedStream.protocol === 'http:') &&
+            !seenUrls.has(parsedStream.toString())
+          ) {
+            const finalUrl = parsedStream.toString();
+            seenUrls.add(finalUrl);
+            channels.push({
+              id: `iptv-${channels.length}-${finalUrl.slice(-10).replace(/[^a-z0-9]/gi, '')}`,
+              name: pending.name,
+              url: finalUrl,
+              logoUrl: pending.logoUrl,
+              group: pending.group,
+              not247: pending.not247,
+            });
+          }
+        } catch {
+          // Ignore malformed stream URLs
+        }
+        pending = null;
+      }
+    }
+
+    // Put 24/7 channels with logos first for instant visual polish
+    channels.sort((a, b) => {
+      if (a.not247 !== b.not247) return a.not247 ? 1 : -1;
+      if (Boolean(a.logoUrl) !== Boolean(b.logoUrl)) return a.logoUrl ? -1 : 1;
+      return a.name.localeCompare(b.name);
     });
+    return channels.slice(0, 600);
+  };
+
+  const fetchIptvSportsPayload = async () => {
+    try {
+      const resp = await fetchJsonWithTimeout(
+        IPTV_SPORTS_URL,
+        { headers: { Accept: 'text/plain,*/*', 'User-Agent': 'IkBetaalJustNiksNET/1.0' } },
+        8000,
+      );
+      if (!resp.ok) return { updatedAt: new Date().toISOString(), count: 0, channels: [] as IptvSportsChannel[] };
+      const text = await resp.text();
+      const channels = parseIptvSportsM3u(text);
+      return { updatedAt: new Date().toISOString(), count: channels.length, channels };
+    } catch {
+      return { updatedAt: new Date().toISOString(), count: 0, channels: [] as IptvSportsChannel[] };
+    }
+  };
+
+  app.get('/api/sports/iptv', async (_req: Request, res: ExpressResponse) => {
+    const payload = await swrCached(
+      'sports:iptv:channels',
+      15 * 60 * 1000,
+      6 * 60 * 60 * 1000,
+      fetchIptvSportsPayload,
+      (data) => data.channels.length > 0,
+    ).catch(() => ({ updatedAt: new Date().toISOString(), count: 0, channels: [] as IptvSportsChannel[] }));
+
+    res.setHeader('Cache-Control', 'public, max-age=300, stale-while-revalidate=900');
+    res.json(payload);
+  });
+
+  // --- Option 2: Safe Backend HLS/M3U8 Proxy (forwards Referer/Origin & adds CORS) ---
+  const isPrivateOrReservedIp = (rawIp: string): boolean => {
+    const ip = rawIp.trim().toLowerCase().replace(/^\[|\]$/g, '');
+    if (!net.isIP(ip)) return true;
+
+    // Handle IPv4-mapped IPv6 addresses like ::ffff:127.0.0.1
+    const v4Mapped = ip.match(/^::ffff:(\d+\.\d+\.\d+\.\d+)$/i);
+    const checkIp = v4Mapped ? v4Mapped[1] : ip;
+
+    if (net.isIPv4(checkIp)) {
+      const parts = checkIp.split('.').map(Number);
+      const [a, b] = parts;
+      if (a === 0 || a === 10 || a === 127) return true;
+      if (a === 169 && b === 254) return true;
+      if (a === 172 && b >= 16 && b <= 31) return true;
+      if (a === 192 && b === 168) return true;
+      if (a === 100 && b >= 64 && b <= 127) return true;
+      if (a >= 224) return true;
+      return false;
+    }
+
+    // IPv6 reserved / private / loopback / link-local
+    if (checkIp === '::' || checkIp === '::1') return true;
+    if (checkIp.startsWith('fc') || checkIp.startsWith('fd')) return true;
+    if (checkIp.startsWith('fe8') || checkIp.startsWith('fe9') || checkIp.startsWith('fea') || checkIp.startsWith('feb')) return true;
+    if (checkIp.startsWith('ff')) return true;
+    return false;
+  };
+
+  const assertPublicHttpUrl = async (rawUrl: string): Promise<URL> => {
+    const parsed = new URL(rawUrl);
+    if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') {
+      throw new Error('Only http/https URLs are allowed');
+    }
+    const host = parsed.hostname.toLowerCase();
+    if (!host || host === 'localhost' || host.endsWith('.localhost') || host.endsWith('.local') || host.endsWith('.internal')) {
+      throw new Error('Host not allowed');
+    }
+    if (net.isIP(host)) {
+      if (isPrivateOrReservedIp(host)) throw new Error('Private IP blocked');
+      return parsed;
+    }
+    const records = await dns.lookup(host, { all: true });
+    if (!records || records.length === 0) {
+      throw new Error('Host lookup failed');
+    }
+    for (const rec of records) {
+      if (isPrivateOrReservedIp(rec.address)) {
+        throw new Error('Private IP target blocked');
+      }
+    }
+    return parsed;
+  };
+
+  const buildProxyPath = (targetUrl: string, ref?: string): string => {
+    const params = new URLSearchParams({ url: targetUrl });
+    if (ref) params.set('ref', ref);
+    return `/api/sports/hls-proxy?${params.toString()}`;
+  };
+
+  app.get('/api/sports/hls-proxy', async (req: Request, res: ExpressResponse) => {
+    const rawTarget = typeof req.query.url === 'string' ? req.query.url.trim() : '';
+    const rawRef = typeof req.query.ref === 'string' ? req.query.ref.trim() : '';
+    if (!rawTarget || rawTarget.length > 2048) {
+      res.status(400).json({ error: 'Missing or invalid url parameter.' });
+      return;
+    }
+
+    let safeRef = '';
+    if (rawRef && !/[\r\n]/.test(rawRef) && rawRef.length <= 512) {
+      try {
+        const refUrl = new URL(rawRef);
+        if (refUrl.protocol === 'https:' || refUrl.protocol === 'http:') {
+          safeRef = refUrl.origin + '/';
+        }
+      } catch {
+        safeRef = '';
+      }
+    }
+
+    const controller = new AbortController();
+    const timeoutId = setTimeout(() => controller.abort(), 10000);
+    req.on('close', () => {
+      clearTimeout(timeoutId);
+      controller.abort();
+    });
+
+    try {
+      let currentUrl = await assertPublicHttpUrl(rawTarget);
+      let upstreamResp: globalThis.Response | null = null;
+      const upstreamHeaders: Record<string, string> = {
+        'User-Agent': 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36',
+        Accept: '*/*',
+      };
+      if (safeRef) {
+        upstreamHeaders.Referer = safeRef;
+        upstreamHeaders.Origin = safeRef.replace(/\/$/, '');
+      }
+
+      for (let hop = 0; hop <= 3; hop++) {
+        const attempt = await fetch(currentUrl.toString(), {
+          headers: upstreamHeaders,
+          redirect: 'manual',
+          credentials: 'omit',
+          signal: controller.signal,
+        });
+        if (attempt.status >= 300 && attempt.status < 400) {
+          const loc = attempt.headers.get('location');
+          if (!loc || hop === 3) {
+            clearTimeout(timeoutId);
+            res.status(502).json({ error: 'Too many redirects from stream host.' });
+            return;
+          }
+          currentUrl = await assertPublicHttpUrl(new URL(loc, currentUrl).toString());
+          continue;
+        }
+        upstreamResp = attempt;
+        break;
+      }
+
+      clearTimeout(timeoutId);
+      if (!upstreamResp || !upstreamResp.ok) {
+        res.status(upstreamResp?.status && upstreamResp.status >= 400 && upstreamResp.status < 600 ? upstreamResp.status : 502)
+          .json({ error: 'Stream host rejected the request.' });
+        return;
+      }
+
+      const contentType = (upstreamResp.headers.get('content-type') || '').toLowerCase();
+      const lowerPath = currentUrl.pathname.toLowerCase();
+      const isPlaylist =
+        contentType.includes('mpegurl') ||
+        contentType.includes('vnd.apple.mpegurl') ||
+        lowerPath.endsWith('.m3u8') ||
+        lowerPath.endsWith('.m3u');
+
+      if (isPlaylist) {
+        const rawText = await upstreamResp.text();
+        if (rawText.length > 2 * 1024 * 1024) {
+          res.status(413).json({ error: 'Playlist too large.' });
+          return;
+        }
+        const rewritten = rawText
+          .split(/\r?\n/)
+          .map((line) => {
+            const trimmed = line.trim();
+            if (!trimmed) return line;
+            if (trimmed.startsWith('#')) {
+              return line.replace(/URI="([^"]+)"/gi, (_m, uri: string) => {
+                try {
+                  const resolved = new URL(uri, currentUrl);
+                  if (resolved.protocol !== 'https:' && resolved.protocol !== 'http:') return `URI=""`;
+                  return `URI="${buildProxyPath(resolved.toString(), safeRef || undefined)}"`;
+                } catch {
+                  return `URI=""`;
+                }
+              });
+            }
+            try {
+              const resolved = new URL(trimmed, currentUrl);
+              if (resolved.protocol !== 'https:' && resolved.protocol !== 'http:') return '';
+              return buildProxyPath(resolved.toString(), safeRef || undefined);
+            } catch {
+              return '';
+            }
+          })
+          .join('\n');
+
+        res.setHeader('Content-Type', 'application/vnd.apple.mpegurl; charset=utf-8');
+        res.setHeader('Cache-Control', 'no-store');
+        res.send(rewritten);
+        return;
+      }
+
+      const allowedSegmentExt = /\.(ts|m4s|mp4|aac|mp3|vtt|webvtt|key)$/i.test(lowerPath);
+      const allowedContentType =
+        contentType.startsWith('video/') ||
+        contentType.startsWith('audio/') ||
+        contentType.includes('octet-stream') ||
+        contentType.includes('text/vtt') ||
+        contentType.includes('text/plain');
+
+      if (!allowedSegmentExt && !allowedContentType) {
+        res.status(415).json({ error: 'Unsupported media content type.' });
+        return;
+      }
+
+      if (!upstreamResp.body) {
+        res.status(502).end();
+        return;
+      }
+
+      res.setHeader('Content-Type', contentType || 'application/octet-stream');
+      res.setHeader('Cache-Control', 'public, max-age=15');
+      Readable.fromWeb(upstreamResp.body as Parameters<typeof Readable.fromWeb>[0]).pipe(res);
+    } catch (err) {
+      clearTimeout(timeoutId);
+      const message = err instanceof Error ? err.message : 'Proxy error';
+      const isPolicyError = /not allowed|blocked|Only http/i.test(message);
+      if (!res.headersSent) {
+        res.status(isPolicyError ? 403 : 502).json({ error: isPolicyError ? message : 'Failed to load stream via proxy.' });
+      }
+    }
   });
 
   app.get('/api/sports/matches', async (req: Request, res: ExpressResponse) => {
@@ -3262,11 +3747,11 @@ async function createApp() {
 
   app.get('/api/sports/scores', async (_req: Request, res: ExpressResponse) => {
     const cacheKey = 'sports:scores:all';
-    const cached = getCached<{ fixtures: unknown[]; updatedAt: number }>(cacheKey);
-    if (cached) {
-      res.json(cached);
-      return;
-    }
+    const payload = await swrCached<{ fixtures: unknown[]; updatedAt: number }>(
+      cacheKey,
+      SCORES_CACHE_TTL_MS,
+      SCORES_STALE_TTL_MS,
+      async () => {
 
     const feeds: Array<{
       sport: string;
@@ -3410,8 +3895,12 @@ async function createApp() {
       return (Date.parse(a.startTime) || 0) - (Date.parse(b.startTime) || 0);
     });
 
-    const payload = { fixtures, updatedAt: Date.now() };
-    setCached(cacheKey, payload, 60 * 1000);
+    return { fixtures, updatedAt: Date.now() };
+      },
+      (data) => data.fixtures.length > 0,
+    ).catch(() => ({ fixtures: [], updatedAt: Date.now() }));
+
+    res.setHeader('Cache-Control', 'public, max-age=30, stale-while-revalidate=60');
     res.json(payload);
   });
 
@@ -3430,7 +3919,27 @@ async function createApp() {
   }
 
   app.listen(PORT, '0.0.0.0', () => {
-    console.log(`Kino server running at http://localhost:${PORT}`);
+    console.log(`IkBetaalJustNiksNET server running at http://localhost:${PORT}`);
+    // Warm up sports feeds non-blockingly so the first Sports tab visit is instant
+    const warmSports = () => {
+      void swrCached(
+        'sports:directory:combined',
+        45 * 1000,
+        DIRECTORY_STALE_TTL_MS,
+        buildSportsDirectoryPayload,
+        (data) => data.items.length > 0,
+      ).catch(() => {});
+    };
+    warmSports();
+    void swrCached(
+      'sports:iptv:channels',
+      15 * 60 * 1000,
+      6 * 60 * 60 * 1000,
+      fetchIptvSportsPayload,
+      (data) => data.channels.length > 0,
+    ).catch(() => {});
+    const timer = setInterval(warmSports, 2 * 60 * 1000);
+    if (typeof timer.unref === 'function') timer.unref();
   });
 }
 

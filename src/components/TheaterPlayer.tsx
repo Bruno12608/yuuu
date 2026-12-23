@@ -8,10 +8,14 @@ import {
   Play,
   Plus,
   RotateCcw,
+  RotateCw,
+  Server,
   Shield,
   ShieldOff,
   SkipBack,
   SkipForward,
+  Subtitles,
+  Tv,
   Volume2,
   VolumeX,
 } from 'lucide-react';
@@ -24,8 +28,19 @@ import {
   parseAnthraEvent,
   sendAnthraCommand,
 } from '@/src/lib/anthra';
-import { fetchTitleDetails } from '@/src/lib/api';
+import { fetchTitleDetails, fetchVidFastServers } from '@/src/lib/api';
+import { getKinoDesktop } from '@/src/lib/desktop';
 import { formatEpisodeLabel, formatKindLabel, formatTimecode } from '@/src/lib/format';
+import {
+  buildVidFastIframeSnippet,
+  buildVidFastUrl,
+  DEFAULT_VIDFAST_SERVERS,
+  parseVidFastEvent,
+  requestVidFastServers,
+  requestVidFastStatus,
+  SUBTITLE_LANGUAGES,
+  type VidFastServerOption,
+} from '@/src/lib/vidfast';
 import type {
   ActivePlayback,
   MediaItem,
@@ -72,6 +87,18 @@ export function TheaterPlayer({
 }: TheaterPlayerProps) {
   const { item, season, episode, startTime } = playback;
   const iframeRef = useRef<HTMLIFrameElement>(null);
+  const desktopBridge = getKinoDesktop();
+
+  // VidFast is strictly for movies & TV; anime always uses Anthra
+  const supportsVidFast = item.kind === 'movie' || item.kind === 'tv';
+  const activeProvider: 'vidfast' | 'anthra' =
+    supportsVidFast && preferences.movieTvProvider !== 'anthra' ? 'vidfast' : 'anthra';
+  const isVidFast = activeProvider === 'vidfast';
+  const selectedServer = preferences.vidfastServer ?? '';
+  const selectedSub = preferences.subtitleLang ?? 'en';
+
+  const [vidfastServers, setVidfastServers] = useState<VidFastServerOption[]>(DEFAULT_VIDFAST_SERVERS);
+  const [liveServerName, setLiveServerName] = useState<string | null>(null);
 
   const [details, setDetails] = useState<TitleDetails | null>(null);
   const [selectedSeason, setSelectedSeason] = useState(season);
@@ -114,7 +141,22 @@ export function TheaterPlayer({
     setDuration(0);
     setPlayerError(null);
     setPlayerReady(false);
-  }, [item.kind, item.id, season, episode, startTime, reloadNonce]);
+    setLiveServerName(null);
+  }, [item.kind, item.id, season, episode, startTime, reloadNonce, activeProvider, selectedServer, selectedSub]);
+
+  // Load live VidFast server catalog when available
+  useEffect(() => {
+    if (!supportsVidFast) return;
+    let active = true;
+    fetchVidFastServers().then((rows) => {
+      if (active && rows.length > 0) {
+        setVidfastServers(rows);
+      }
+    });
+    return () => {
+      active = false;
+    };
+  }, [supportsVidFast]);
 
   useEffect(() => {
     setCustomHex(preferences.accentHex);
@@ -153,10 +195,60 @@ export function TheaterPlayer({
     };
   }, [onClose]);
 
-  // Strictly origin-checked Anthra postMessage event listener
+  // Strictly origin-checked postMessage listener for both VidFast and Anthra
   useEffect(() => {
     const handleMessage = (event: MessageEvent) => {
-      const msg = parseAnthraEvent(event, iframeRef.current?.contentWindow ?? null);
+      const targetWindow = iframeRef.current?.contentWindow ?? null;
+
+      // 1) Handle VidFast events
+      const vfMsg = parseVidFastEvent(event, targetWindow);
+      if (vfMsg) {
+        if (vfMsg.kind === 'servers') {
+          setVidfastServers(vfMsg.payload.servers);
+          if (vfMsg.payload.currentServer) {
+            setLiveServerName(vfMsg.payload.currentServer);
+          }
+          return;
+        }
+        if (vfMsg.kind === 'next-episode') {
+          return;
+        }
+        const ev = vfMsg.payload;
+        setPlayerReady(true);
+        setPlayerError(null);
+        setPaused(ev.paused);
+        if (ev.server) setLiveServerName(ev.server);
+        if (ev.currentTime > 0 || ev.event === 'seeked') {
+          setCurrentTime(ev.currentTime);
+        }
+        if (ev.duration > 0) {
+          setDuration(ev.duration);
+        }
+
+        const curItem = itemRef.current;
+        const resolvedSeason =
+          curItem.kind === 'tv' ? (ev.season ?? activeEpisodeRef.current.season) : 1;
+        const resolvedEpisode =
+          curItem.kind === 'movie' ? 1 : (ev.episode ?? activeEpisodeRef.current.episode);
+        const epTitle = detailsRef.current?.episodes?.find((e) => e.number === resolvedEpisode)?.title;
+
+        const isEnded = ev.event === 'ended';
+        if (ev.currentTime > 0 || ev.duration > 0 || isEnded) {
+          progressCbRef.current({
+            item: curItem,
+            season: resolvedSeason,
+            episode: resolvedEpisode,
+            episodeTitle: epTitle ?? null,
+            position: isEnded ? (ev.duration || ev.currentTime) : ev.currentTime,
+            duration: ev.duration || ev.currentTime,
+            completed: isEnded,
+          });
+        }
+        return;
+      }
+
+      // 2) Handle Anthra events
+      const msg = parseAnthraEvent(event, targetWindow);
       if (!msg) return;
 
       if (msg.type === 'ready') {
@@ -245,6 +337,19 @@ export function TheaterPlayer({
   const embedUrl = useMemo(() => {
     const resumeSeconds =
       preferences.resumeFromSaved && startTime >= 5 ? startTime : null;
+    if (isVidFast) {
+      return buildVidFastUrl({
+        kind: item.kind,
+        id: item.id,
+        season,
+        episode,
+        color: preferences.accentHex,
+        autoplay: preferences.autoplay,
+        startTime: resumeSeconds,
+        server: selectedServer || null,
+        subtitleLang: selectedSub,
+      });
+    }
     return buildAnthraUrl({
       kind: item.kind,
       id: item.id,
@@ -254,11 +359,14 @@ export function TheaterPlayer({
       autoplay: preferences.autoplay,
       startTime: resumeSeconds,
     });
-  }, [item.kind, item.id, season, episode, preferences.accentHex, preferences.autoplay, preferences.resumeFromSaved, startTime, reloadNonce]);
+  }, [isVidFast, item.kind, item.id, season, episode, preferences.accentHex, preferences.autoplay, preferences.resumeFromSaved, selectedServer, selectedSub, startTime, reloadNonce]);
 
   const iframeSnippet = useMemo(
-    () => buildAnthraIframeSnippet(embedUrl, item.title),
-    [embedUrl, item.title],
+    () =>
+      isVidFast
+        ? buildVidFastIframeSnippet(embedUrl, item.title)
+        : buildAnthraIframeSnippet(embedUrl, item.title),
+    [isVidFast, embedUrl, item.title],
   );
 
   const currentEpisodeMeta = details?.episodes?.find((e) => e.number === episode);
@@ -366,25 +474,62 @@ export function TheaterPlayer({
               <span>{isInWatchlist ? 'In My List' : 'My List'}</span>
             </button>
 
+            {desktopBridge && (
+              <button
+                type="button"
+                onClick={() => void desktopBridge.openTvView(embedUrl, { theater: false })}
+                className="flex items-center gap-1.5 px-3 py-2 rounded-full text-xs font-medium bg-white/[0.1] hover:bg-white/[0.18] text-[#F5F6F8] transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                title="Open directly inside IkBetaalJustNiksNET Desktop's ad-blocked built-in browser"
+              >
+                <Tv className="w-3.5 h-3.5" aria-hidden="true" />
+                <span className="hidden md:inline">Built-in browser</span>
+              </button>
+            )}
+
             <button
               type="button"
               onClick={() => onUpdatePreferences({ blockPlayerPopups: !preferences.blockPlayerPopups })}
-              aria-pressed={preferences.blockPlayerPopups}
-              className={`flex items-center gap-1.5 px-3.5 py-2 rounded-full text-xs font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
-                preferences.blockPlayerPopups
-                  ? 'bg-white/[0.14] hover:bg-white/[0.22] text-[#F5F6F8]'
+              disabled={isVidFast || Boolean(desktopBridge)}
+              aria-pressed={desktopBridge ? true : !isVidFast && preferences.blockPlayerPopups}
+              className={`flex items-center gap-1.5 px-3.5 py-2 rounded-full text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
+                isVidFast || desktopBridge ? 'cursor-default' : 'cursor-pointer'
+              } ${
+                desktopBridge || (!isVidFast && preferences.blockPlayerPopups)
+                  ? 'bg-emerald-500/15 border border-emerald-400/35 text-emerald-200'
                   : 'bg-white/[0.06] hover:bg-white/[0.14] text-[#A1A8B6]'
               }`}
-              title="Blocks new ad windows and top-tab redirects from the player iframe"
+              title={
+                desktopBridge
+                  ? 'Popups & ad networks blocked natively by IkBetaalJustNiksNET Desktop'
+                  : isVidFast
+                    ? 'VidFast requires an unsandboxed player iframe; use IkBetaalJustNiksNET Desktop or uBlock Origin for ad blocking'
+                    : 'Blocks new ad windows and top-tab redirects from the Anthra iframe'
+              }
             >
-              {preferences.blockPlayerPopups ? (
+              {desktopBridge || (!isVidFast && preferences.blockPlayerPopups) ? (
                 <Shield className="w-3.5 h-3.5" aria-hidden="true" />
               ) : (
                 <ShieldOff className="w-3.5 h-3.5" aria-hidden="true" />
               )}
               <span className="hidden sm:inline">
-                {preferences.blockPlayerPopups ? 'Popups blocked' : 'Popups allowed'}
+                {desktopBridge
+                  ? 'Native shield'
+                  : isVidFast
+                    ? 'Unsandboxed'
+                    : preferences.blockPlayerPopups
+                      ? 'Popups blocked'
+                      : 'Popups allowed'}
               </span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setReloadNonce((n) => n + 1)}
+              aria-label="Reload player"
+              title="Reload player"
+              className="w-9 h-9 rounded-full bg-white/[0.08] hover:bg-white/[0.16] flex items-center justify-center text-[#F5F6F8] transition-colors shrink-0 cursor-pointer"
+            >
+              <RotateCw className="w-3.5 h-3.5" aria-hidden="true" />
             </button>
 
             <button
@@ -404,23 +549,118 @@ export function TheaterPlayer({
       </div>
 
       {/* Main theater viewport */}
-      <div className="max-w-[1440px] mx-auto px-5 md:px-10 py-6 space-y-8">
+      <div className="max-w-[1440px] mx-auto px-5 md:px-10 py-6 space-y-6">
         <div className="space-y-4">
+          {/* Server & Subtitle Selector Strip */}
+          {supportsVidFast && (
+            <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3 px-4 py-3 rounded-2xl bg-[#111319] border border-white/[0.08]">
+              <div className="flex items-center gap-2 overflow-x-auto no-scrollbar">
+                <span className="inline-flex items-center gap-1.5 text-xs text-[#8A93A2] mr-1 shrink-0">
+                  <Server className="w-3.5 h-3.5" aria-hidden="true" />
+                  Player
+                </span>
+                <button
+                  type="button"
+                  onClick={() => onUpdatePreferences({ movieTvProvider: 'vidfast' })}
+                  className={`px-3 py-1.5 rounded-lg text-xs font-medium whitespace-nowrap shrink-0 transition-colors cursor-pointer ${
+                    isVidFast
+                      ? 'bg-[#F5F6F8] text-[#07080B]'
+                      : 'bg-white/[0.06] text-[#A1A8B6] hover:text-[#F5F6F8] hover:bg-white/[0.12]'
+                  }`}
+                >
+                  VidFast
+                </button>
+                <button
+                  type="button"
+                  onClick={() => onUpdatePreferences({ movieTvProvider: 'anthra' })}
+                  className={`px-3 py-1.5 rounded-lg text-xs font-medium whitespace-nowrap shrink-0 transition-colors cursor-pointer ${
+                    !isVidFast
+                      ? 'bg-[#F5F6F8] text-[#07080B]'
+                      : 'bg-white/[0.06] text-[#A1A8B6] hover:text-[#F5F6F8] hover:bg-white/[0.12]'
+                  }`}
+                >
+                  Anthra
+                </button>
+
+                {isVidFast && (
+                  <>
+                    <div className="h-4 w-px bg-white/10 mx-1 shrink-0" aria-hidden="true" />
+                    <button
+                      type="button"
+                      onClick={() => onUpdatePreferences({ vidfastServer: '' })}
+                      className={`px-2.5 py-1.5 rounded-lg text-xs font-medium whitespace-nowrap shrink-0 transition-colors cursor-pointer ${
+                        selectedServer === ''
+                          ? 'bg-indigo-500/25 border border-indigo-400/40 text-indigo-100'
+                          : 'bg-white/[0.05] text-[#A1A8B6] hover:text-[#F5F6F8] hover:bg-white/[0.12]'
+                      }`}
+                    >
+                      Auto
+                    </button>
+                    {vidfastServers.map((srv) => {
+                      const active = selectedServer.toLowerCase() === srv.name.toLowerCase();
+                      return (
+                        <button
+                          key={srv.id}
+                          type="button"
+                          title={srv.description || srv.name}
+                          onClick={() => onUpdatePreferences({ vidfastServer: srv.name })}
+                          className={`px-2.5 py-1.5 rounded-lg text-xs font-medium whitespace-nowrap shrink-0 transition-colors cursor-pointer ${
+                            active
+                              ? 'bg-indigo-500/25 border border-indigo-400/40 text-indigo-100'
+                              : 'bg-white/[0.05] text-[#A1A8B6] hover:text-[#F5F6F8] hover:bg-white/[0.12]'
+                          }`}
+                        >
+                          {srv.name}
+                        </button>
+                      );
+                    })}
+                  </>
+                )}
+              </div>
+
+              {isVidFast && (
+                <label className="flex items-center gap-2 shrink-0 text-xs text-[#8A93A2]">
+                  <Subtitles className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                  <span>Subtitles</span>
+                  <select
+                    value={selectedSub}
+                    onChange={(e) => onUpdatePreferences({ subtitleLang: e.target.value })}
+                    aria-label="Preferred subtitle language"
+                    className="px-2.5 py-1.5 rounded-lg bg-[#07080B] border border-white/15 text-xs text-[#F5F6F8] cursor-pointer focus:border-indigo-400/60"
+                  >
+                    {SUBTITLE_LANGUAGES.map((lang) => (
+                      <option key={lang.code} value={lang.code}>
+                        {lang.label}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+              )}
+            </div>
+          )}
+
           <div className="relative w-full aspect-video rounded-2xl overflow-hidden bg-black border border-white/[0.08]">
             <iframe
-              key={`${embedUrl}-${reloadNonce}-${preferences.blockPlayerPopups ? 'shield' : 'open'}`}
+              key={`${activeProvider}-${embedUrl}-${reloadNonce}-${!isVidFast && preferences.blockPlayerPopups ? 'shield' : 'open'}`}
               ref={iframeRef}
               src={embedUrl}
-              title={`Kino player — ${item.title}`}
+              title={`IkBetaalJustNiksNET player — ${item.title}`}
               allow="autoplay; fullscreen; encrypted-media; picture-in-picture"
               allowFullScreen
               referrerPolicy="strict-origin-when-cross-origin"
               sandbox={
-                preferences.blockPlayerPopups
+                !isVidFast && preferences.blockPlayerPopups
                   ? 'allow-scripts allow-same-origin allow-presentation'
                   : undefined
               }
-              onLoad={() => sendAnthraCommand(iframeRef.current, { type: 'hello' })}
+              onLoad={() => {
+                if (isVidFast) {
+                  requestVidFastServers(iframeRef.current);
+                  requestVidFastStatus(iframeRef.current);
+                } else {
+                  sendAnthraCommand(iframeRef.current, { type: 'hello' });
+                }
+              }}
               className="w-full h-full border-0 bg-black"
             />
           </div>
@@ -440,134 +680,188 @@ export function TheaterPlayer({
             </div>
           )}
 
-          {/* Remote control bar wired directly to Anthra postMessage commands */}
-          <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4 px-5 py-3.5 rounded-2xl bg-[#111319] border border-white/[0.08]">
-            <div className="flex flex-wrap items-center gap-2">
-              <button
-                type="button"
-                onClick={handleTogglePlay}
-                className="flex items-center gap-2 px-4 py-2 rounded-full bg-[#F5F6F8] text-[#07080B] text-xs font-semibold hover:bg-white transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-              >
-                {paused ? (
-                  <Play className="w-3.5 h-3.5 fill-current" aria-hidden="true" />
-                ) : (
-                  <Pause className="w-3.5 h-3.5 fill-current" aria-hidden="true" />
+          {/* Control bar: full postMessage remote for Anthra, sleek status + next episode bar for VidFast */}
+          {isVidFast ? (
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 px-5 py-3 rounded-2xl bg-[#111319] border border-white/[0.08]">
+              <div className="flex flex-wrap items-center gap-3 text-xs text-[#A1A8B6]">
+                <span className="font-mono text-[#F5F6F8]">
+                  {formatTimecode(currentTime)}
+                  {duration > 0 ? ` / ${formatTimecode(duration)}` : ''}
+                </span>
+                <span aria-hidden="true">·</span>
+                <span>
+                  VidFast{liveServerName ? ` · ${liveServerName}` : selectedServer ? ` · ${selectedServer}` : ' · Auto'}
+                </span>
+                <span aria-hidden="true">·</span>
+                <span>
+                  Subtitles: {SUBTITLE_LANGUAGES.find((l) => l.code === selectedSub)?.shortLabel ?? selectedSub.toUpperCase()}
+                </span>
+                {playerReady && (
+                  <>
+                    <span aria-hidden="true">·</span>
+                    <span className="text-emerald-300/90">Progress synced</span>
+                  </>
                 )}
-                <span>{paused ? 'Play' : 'Pause'}</span>
-              </button>
+              </div>
 
-              <button
-                type="button"
-                onClick={() => handleSeekRelative(-15)}
-                aria-label="Rewind 15 seconds"
-                className="flex items-center gap-1.5 px-3 py-2 rounded-full bg-white/[0.06] hover:bg-white/[0.14] text-xs text-[#F5F6F8] transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-              >
-                <SkipBack className="w-3.5 h-3.5" aria-hidden="true" />
-                <span>15s</span>
-              </button>
-
-              <button
-                type="button"
-                onClick={() => handleSeekRelative(15)}
-                aria-label="Forward 15 seconds"
-                className="flex items-center gap-1.5 px-3 py-2 rounded-full bg-white/[0.06] hover:bg-white/[0.14] text-xs text-[#F5F6F8] transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-              >
-                <span>15s</span>
-                <SkipForward className="w-3.5 h-3.5" aria-hidden="true" />
-              </button>
-
-              <button
-                type="button"
-                onClick={() => onChangeEpisode(season, episode, 0)}
-                aria-label="Restart from beginning"
-                className="flex items-center gap-1.5 px-3 py-2 rounded-full bg-white/[0.06] hover:bg-white/[0.14] text-xs text-[#A1A8B6] hover:text-[#F5F6F8] transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-              >
-                <RotateCcw className="w-3.5 h-3.5" aria-hidden="true" />
-                <span>Restart</span>
-              </button>
-
-              {canGoNext && (
+              <div className="flex items-center gap-2 shrink-0">
                 <button
                   type="button"
-                  onClick={() => {
-                    const nextEp = episode + 1;
-                    const saved = getEpisodeProgress(item.kind, item.id, season, nextEp);
-                    onChangeEpisode(
-                      season,
-                      nextEp,
-                      saved && !saved.completed ? saved.position : 0,
-                    );
-                  }}
-                  className="flex items-center gap-1.5 px-3.5 py-2 rounded-full bg-white/[0.1] hover:bg-white/[0.2] text-xs font-medium text-[#F5F6F8] transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                  onClick={() => onChangeEpisode(season, episode, 0)}
+                  className="flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-white/[0.06] hover:bg-white/[0.14] text-xs text-[#A1A8B6] hover:text-[#F5F6F8] transition-colors whitespace-nowrap shrink-0 cursor-pointer"
                 >
-                  <span>Next Episode</span>
+                  <RotateCcw className="w-3.5 h-3.5" aria-hidden="true" />
+                  <span>Restart</span>
+                </button>
+                {canGoNext && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const nextEp = episode + 1;
+                      const saved = getEpisodeProgress(item.kind, item.id, season, nextEp);
+                      onChangeEpisode(
+                        season,
+                        nextEp,
+                        saved && !saved.completed ? saved.position : 0,
+                      );
+                    }}
+                    className="flex items-center gap-1.5 px-3.5 py-1.5 rounded-full bg-[#F5F6F8] text-[#07080B] text-xs font-semibold hover:bg-white transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                  >
+                    <span>Next Episode</span>
+                    <SkipForward className="w-3.5 h-3.5" aria-hidden="true" />
+                  </button>
+                )}
+              </div>
+            </div>
+          ) : (
+            <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4 px-5 py-3.5 rounded-2xl bg-[#111319] border border-white/[0.08]">
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  onClick={handleTogglePlay}
+                  className="flex items-center gap-2 px-4 py-2 rounded-full bg-[#F5F6F8] text-[#07080B] text-xs font-semibold hover:bg-white transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                >
+                  {paused ? (
+                    <Play className="w-3.5 h-3.5 fill-current" aria-hidden="true" />
+                  ) : (
+                    <Pause className="w-3.5 h-3.5 fill-current" aria-hidden="true" />
+                  )}
+                  <span>{paused ? 'Play' : 'Pause'}</span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => handleSeekRelative(-15)}
+                  aria-label="Rewind 15 seconds"
+                  className="flex items-center gap-1.5 px-3 py-2 rounded-full bg-white/[0.06] hover:bg-white/[0.14] text-xs text-[#F5F6F8] transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                >
+                  <SkipBack className="w-3.5 h-3.5" aria-hidden="true" />
+                  <span>15s</span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => handleSeekRelative(15)}
+                  aria-label="Forward 15 seconds"
+                  className="flex items-center gap-1.5 px-3 py-2 rounded-full bg-white/[0.06] hover:bg-white/[0.14] text-xs text-[#F5F6F8] transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                >
+                  <span>15s</span>
                   <SkipForward className="w-3.5 h-3.5" aria-hidden="true" />
                 </button>
-              )}
 
-              <span className="ml-2 font-mono text-xs text-[#A1A8B6] whitespace-nowrap">
-                {formatTimecode(currentTime)}
-                {duration > 0 ? ` / ${formatTimecode(duration)}` : ''}
-              </span>
-            </div>
-
-            <div className="flex flex-wrap items-center gap-4">
-              {/* Volume control */}
-              <div className="flex items-center gap-2">
                 <button
                   type="button"
-                  onClick={handleToggleMute}
-                  aria-label={muted ? 'Unmute' : 'Mute'}
-                  className="text-[#A1A8B6] hover:text-[#F5F6F8] transition-colors cursor-pointer"
+                  onClick={() => onChangeEpisode(season, episode, 0)}
+                  aria-label="Restart from beginning"
+                  className="flex items-center gap-1.5 px-3 py-2 rounded-full bg-white/[0.06] hover:bg-white/[0.14] text-xs text-[#A1A8B6] hover:text-[#F5F6F8] transition-colors whitespace-nowrap shrink-0 cursor-pointer"
                 >
-                  {muted || volume === 0 ? (
-                    <VolumeX className="w-4 h-4" aria-hidden="true" />
-                  ) : (
-                    <Volume2 className="w-4 h-4" aria-hidden="true" />
-                  )}
+                  <RotateCcw className="w-3.5 h-3.5" aria-hidden="true" />
+                  <span>Restart</span>
                 </button>
-                <input
-                  type="range"
-                  min={0}
-                  max={1}
-                  step={0.05}
-                  value={muted ? 0 : volume}
-                  onChange={(e) => handleVolumeChange(Number(e.target.value))}
-                  aria-label="Player volume"
-                  className="w-20 accent-[#F5F6F8] cursor-pointer"
-                />
+
+                {canGoNext && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const nextEp = episode + 1;
+                      const saved = getEpisodeProgress(item.kind, item.id, season, nextEp);
+                      onChangeEpisode(
+                        season,
+                        nextEp,
+                        saved && !saved.completed ? saved.position : 0,
+                      );
+                    }}
+                    className="flex items-center gap-1.5 px-3.5 py-2 rounded-full bg-white/[0.1] hover:bg-white/[0.2] text-xs font-medium text-[#F5F6F8] transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                  >
+                    <span>Next Episode</span>
+                    <SkipForward className="w-3.5 h-3.5" aria-hidden="true" />
+                  </button>
+                )}
+
+                <span className="ml-2 font-mono text-xs text-[#A1A8B6] whitespace-nowrap">
+                  {formatTimecode(currentTime)}
+                  {duration > 0 ? ` / ${formatTimecode(duration)}` : ''}
+                </span>
               </div>
 
-              {/* Player color presets */}
-              <div className="flex items-center gap-1.5" aria-label="Player progress bar color">
-                {ANTHRA_ACCENTS.map((preset) => {
-                  const active = preferences.accentHex === preset.hex;
-                  return (
-                    <button
-                      key={preset.hex}
-                      type="button"
-                      title={preset.name}
-                      aria-label={`Set player accent to ${preset.name}`}
-                      onClick={() => onUpdatePreferences({ accentHex: preset.hex })}
-                      className={`w-5 h-5 rounded-full transition-transform cursor-pointer ${
-                        active ? 'ring-2 ring-white ring-offset-2 ring-offset-[#111319] scale-110' : 'opacity-80 hover:opacity-100'
-                      }`}
-                      style={{ backgroundColor: `#${preset.hex}` }}
-                    />
-                  );
-                })}
-              </div>
+              <div className="flex flex-wrap items-center gap-4">
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={handleToggleMute}
+                    aria-label={muted ? 'Unmute' : 'Mute'}
+                    className="text-[#A1A8B6] hover:text-[#F5F6F8] transition-colors cursor-pointer"
+                  >
+                    {muted || volume === 0 ? (
+                      <VolumeX className="w-4 h-4" aria-hidden="true" />
+                    ) : (
+                      <Volume2 className="w-4 h-4" aria-hidden="true" />
+                    )}
+                  </button>
+                  <input
+                    type="range"
+                    min={0}
+                    max={1}
+                    step={0.05}
+                    value={muted ? 0 : volume}
+                    onChange={(e) => handleVolumeChange(Number(e.target.value))}
+                    aria-label="Player volume"
+                    className="w-20 accent-[#F5F6F8] cursor-pointer"
+                  />
+                </div>
 
-              <span className="text-[11px] text-[#707887] whitespace-nowrap">
-                {playerReady ? 'Progress synced' : 'Loading player'}
-              </span>
+                <div className="flex items-center gap-1.5" aria-label="Player progress bar color">
+                  {ANTHRA_ACCENTS.map((preset) => {
+                    const active = preferences.accentHex === preset.hex;
+                    return (
+                      <button
+                        key={preset.hex}
+                        type="button"
+                        title={preset.name}
+                        aria-label={`Set player accent to ${preset.name}`}
+                        onClick={() => onUpdatePreferences({ accentHex: preset.hex })}
+                        className={`w-5 h-5 rounded-full transition-transform cursor-pointer ${
+                          active ? 'ring-2 ring-white ring-offset-2 ring-offset-[#111319] scale-110' : 'opacity-80 hover:opacity-100'
+                        }`}
+                        style={{ backgroundColor: `#${preset.hex}` }}
+                      />
+                    );
+                  })}
+                </div>
+
+                <span className="text-[11px] text-[#707887] whitespace-nowrap">
+                  {playerReady ? 'Progress synced' : 'Loading player'}
+                </span>
+              </div>
             </div>
-          </div>
+          )}
 
           <p className="flex items-center gap-1.5 text-xs text-[#707887] px-1">
             <Airplay className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
             <span>
-              AirPlay on iPhone: tap fullscreen inside the player and select your Apple TV, or use Control Center → Screen Mirroring.
+              {isVidFast
+                ? 'If a stream buffers, try another server above or switch to Anthra. For subtitles, pick your language above or use the player CC menu (turn Off then back on if a previous language was saved).'
+                : 'AirPlay on iPhone: tap fullscreen inside the player and select your Apple TV, or use Control Center → Screen Mirroring.'}
             </span>
           </p>
 

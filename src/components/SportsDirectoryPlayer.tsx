@@ -1,5 +1,7 @@
 import {
   ArrowLeft,
+  Check,
+  Copy,
   ExternalLink,
   Maximize2,
   Play,
@@ -61,7 +63,7 @@ export function SportsDirectoryPlayer({
   onClose,
 }: SportsDirectoryPlayerProps) {
   const desktopBridge = getKinoDesktop();
-  const [strictSandbox, setStrictSandbox] = useState(true);
+  const [strictSandbox, setStrictSandbox] = useState(false);
   const useSandbox = Boolean(strictSandbox && !desktopBridge);
   const [sourceIndex, setSourceIndex] = useState(0);
   const [reloadNonce, setReloadNonce] = useState(0);
@@ -71,6 +73,17 @@ export function SportsDirectoryPlayer({
   const [directUrl, setDirectUrl] = useState('');
   const [directName, setDirectName] = useState('');
   const [directError, setDirectError] = useState<string | null>(null);
+  const [copiedFilter, setCopiedFilter] = useState(false);
+
+  const handleCopyUblockFilter = async () => {
+    try {
+      await navigator.clipboard.writeText('strmfree.st,streamer.st,offside.st##+js(no-window-open-if)');
+      setCopiedFilter(true);
+      window.setTimeout(() => setCopiedFilter(false), 2200);
+    } catch {
+      setCopiedFilter(false);
+    }
+  };
 
   useEffect(() => {
     setSourceIndex(0);
@@ -100,7 +113,52 @@ export function SportsDirectoryPlayer({
     }
   }, []);
 
-  const sources = item?.sources ?? [];
+  const sources = useMemo(() => {
+    const merged: Array<{ label: string; embedUrl: string; providerLabel: string }> = [];
+    const seenUrls = new Set<string>();
+    const addSource = (label: string, embedUrl: string, providerLabel: string) => {
+      if (!embedUrl || seenUrls.has(embedUrl)) return;
+      seenUrls.add(embedUrl);
+      merged.push({ label, embedUrl, providerLabel });
+    };
+
+    if (item) {
+      for (const s of item.sources) {
+        addSource(s.label, s.embedUrl, item.providerLabel);
+      }
+
+      // Cross-provider matching so users can switch servers across PPV / StreamFree / Offside
+      const tokenize = (str: string) =>
+        new Set(
+          str
+            .toLowerCase()
+            .replace(/[^a-z0-9\s]/g, ' ')
+            .split(/\s+/)
+            .filter((t) => t.length >= 3 && !['the', 'and', 'vs', 'live', 'hd', 'fhd', 'stream', 'channel'].includes(t)),
+        );
+
+      const baseTokens = tokenize(`${item.title} ${item.homeTeam ?? ''} ${item.awayTeam ?? ''}`);
+      if (baseTokens.size >= 2) {
+        for (const other of allItems) {
+          if (other.id === item.id || other.provider === item.provider) continue;
+          if (other.status === 'upcoming' && item.status === 'live') continue;
+          const otherTokens = tokenize(`${other.title} ${other.homeTeam ?? ''} ${other.awayTeam ?? ''}`);
+          let overlap = 0;
+          for (const tok of baseTokens) {
+            if (otherTokens.has(tok)) overlap++;
+          }
+          if (overlap >= 2 && overlap / Math.min(baseTokens.size, otherTokens.size || 1) >= 0.65) {
+            for (const s of other.sources) {
+              addSource(`${other.providerLabel} · ${s.label}`, s.embedUrl, other.providerLabel);
+            }
+          }
+        }
+      }
+    }
+
+    return merged;
+  }, [item, allItems]);
+
   const activeSource = sources[sourceIndex] ?? sources[0] ?? null;
 
   const embedUrl = useMemo(() => {
@@ -252,11 +310,12 @@ export function SportsDirectoryPlayer({
               <button
                 type="button"
                 onClick={() => void desktopBridge.openTvView(embedUrl, { theater: false })}
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full text-xs font-medium whitespace-nowrap shrink-0 bg-white/[0.1] hover:bg-white/[0.18] text-[#F5F6F8] transition-colors cursor-pointer"
-                title="Open directly inside Kino Desktop's built-in stealth browser"
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full text-xs font-semibold whitespace-nowrap shrink-0 bg-emerald-500/20 hover:bg-emerald-500/30 border border-emerald-400/40 text-emerald-100 transition-colors cursor-pointer"
+                title="Open top-level inside IkBetaalJustNiksNET Desktop's ad-blocked browser (zero sandbox detection)"
               >
-                <Tv className="w-3.5 h-3.5" aria-hidden="true" />
-                <span className="hidden sm:inline">Built-in browser</span>
+                <Shield className="w-3.5 h-3.5" aria-hidden="true" />
+                <span className="hidden sm:inline">Native shield (No sandbox)</span>
+                <span className="sm:hidden">No sandbox</span>
               </button>
             )}
 
@@ -275,7 +334,7 @@ export function SportsDirectoryPlayer({
                 }`}
                 title={
                   desktopBridge
-                    ? 'Popups & redirects blocked natively by Kino Desktop (no sandbox detection)'
+                    ? 'Popups & redirects blocked natively by IkBetaalJustNiksNET Desktop (no sandbox detection)'
                     : strictSandbox
                       ? 'Ad popups, new tabs & redirects are blocked (click to turn off if a stream refuses to play)'
                       : 'Popup blocker is off — click to block ad tabs & redirects'
@@ -313,8 +372,8 @@ export function SportsDirectoryPlayer({
               href={standaloneKinoUrl}
               target="_blank"
               rel="noopener noreferrer"
-              title="Open Kino in a standalone tab"
-              aria-label="Open Kino in a standalone tab"
+              title="Open IkBetaalJustNiksNET in a standalone tab"
+              aria-label="Open IkBetaalJustNiksNET in a standalone tab"
               className="w-9 h-9 rounded-full bg-white/[0.08] hover:bg-white/[0.16] flex items-center justify-center text-[#F5F6F8] transition-colors"
             >
               <Maximize2 className="w-4 h-4" aria-hidden="true" />
@@ -325,10 +384,10 @@ export function SportsDirectoryPlayer({
 
       {/* Main Theater Body */}
       <div className="max-w-[1440px] mx-auto px-5 md:px-10 py-6 space-y-5 pb-14">
-        {/* Source / Quality Switcher */}
+        {/* Server / Quality Switcher (cross-provider across PPV, StreamFree & Offside) */}
         {!customStream && sources.length > 0 && (
           <div className="flex items-center gap-2 overflow-x-auto no-scrollbar pb-1">
-            <span className="text-xs text-[#707887] mr-1 shrink-0">Feeds</span>
+            <span className="text-xs text-[#707887] mr-1 shrink-0">Servers</span>
             {sources.map((src, idx) => {
               const active = idx === sourceIndex;
               return (
@@ -392,9 +451,26 @@ export function SportsDirectoryPlayer({
         {isNestedFrame && !customStream && embedUrl && (
           <div className="rounded-2xl bg-[#111319] border border-white/[0.1] p-4 md:px-5 flex flex-col md:flex-row md:items-center justify-between gap-4">
             <p className="text-xs md:text-sm text-[#C5CBD6] leading-relaxed">
-              This editor preview wraps Kino in an extra frame. Open Kino in its own tab for the cleanest view—popups and redirects stay blocked inside Kino&apos;s player.
+              This editor preview wraps IkBetaalJustNiksNET in an extra frame, which can trigger sandbox checks. Open IkBetaalJustNiksNET in its own tab, use a Direct HLS channel, or copy this uBlock filter.
             </p>
-            <div className="flex items-center gap-2 shrink-0">
+            <div className="flex flex-wrap items-center gap-2 shrink-0">
+              <button
+                type="button"
+                onClick={() => void handleCopyUblockFilter()}
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-full bg-white/[0.08] hover:bg-white/[0.16] text-xs font-medium text-[#F5F6F8] transition-colors whitespace-nowrap cursor-pointer"
+              >
+                {copiedFilter ? (
+                  <>
+                    <Check className="w-3.5 h-3.5 text-emerald-300" aria-hidden="true" />
+                    <span>Copied</span>
+                  </>
+                ) : (
+                  <>
+                    <Copy className="w-3.5 h-3.5" aria-hidden="true" />
+                    <span>Copy uBlock filter</span>
+                  </>
+                )}
+              </button>
               <button
                 type="button"
                 onClick={() => setShowDirectForm(true)}
@@ -409,7 +485,7 @@ export function SportsDirectoryPlayer({
                 className="inline-flex items-center gap-1.5 px-4 py-2 rounded-full bg-[#F5F6F8] text-[#07080B] text-xs font-semibold hover:bg-white transition-colors whitespace-nowrap"
               >
                 <Maximize2 className="w-3.5 h-3.5" aria-hidden="true" />
-                <span>Open Kino Full Tab</span>
+                <span>Open IkBetaalJustNiksNET Full Tab</span>
               </a>
             </div>
           </div>
@@ -453,29 +529,50 @@ export function SportsDirectoryPlayer({
             {customStream
               ? 'Playing natively with HLS — tap the AirPlay icon on Safari to stream directly to Apple TV.'
               : activeSource
-                ? `${item?.providerLabel} · ${activeSource.label} · ${
+                ? `${activeSource.providerLabel} · ${activeSource.label} · ${
                     desktopBridge
                       ? 'Native Desktop blocker active'
                       : useSandbox
                         ? 'Popups & ad tabs blocked'
                         : 'Popup blocker off'
                   } · On iPhone use fullscreen AirPlay or Screen Mirroring`
-                : 'Kino Broadcast Directory'}
+                : 'IkBetaalJustNiksNET Broadcast Directory'}
           </span>
-          {item?.pageUrl && !customStream && (
-            <a
-              href={item.pageUrl}
-              target="_blank"
-              rel="noopener noreferrer"
-              className="hover:text-[#F5F6F8] transition-colors inline-flex items-center gap-1"
-            >
-              <span>Event page</span>
-              <ExternalLink className="w-3 h-3" aria-hidden="true" />
-            </a>
-          )}
+          <div className="flex items-center gap-3">
+            {!customStream && (
+              <button
+                type="button"
+                onClick={() => void handleCopyUblockFilter()}
+                className="inline-flex items-center gap-1 hover:text-[#F5F6F8] transition-colors cursor-pointer"
+              >
+                {copiedFilter ? (
+                  <>
+                    <Check className="w-3 h-3 text-emerald-300" aria-hidden="true" />
+                    <span className="text-emerald-300">uBlock filter copied</span>
+                  </>
+                ) : (
+                  <>
+                    <Copy className="w-3 h-3" aria-hidden="true" />
+                    <span>Copy uBlock filter</span>
+                  </>
+                )}
+              </button>
+            )}
+            {item?.pageUrl && !customStream && (
+              <a
+                href={item.pageUrl}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="hover:text-[#F5F6F8] transition-colors inline-flex items-center gap-1"
+              >
+                <span>Event page</span>
+                <ExternalLink className="w-3 h-3" aria-hidden="true" />
+              </a>
+            )}
+          </div>
         </div>
 
-        {/* Switch to another live feed inside Kino */}
+        {/* Switch to another live feed inside IkBetaalJustNiksNET */}
         {upNext.length > 0 && (
           <section className="space-y-4 pt-4">
             <h3 className="font-display text-base md:text-lg font-semibold text-[#F5F6F8]">

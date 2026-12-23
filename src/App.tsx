@@ -15,6 +15,7 @@ import { MiniPlayer } from '@/src/components/MiniPlayer';
 import { MoviesAndTvView } from '@/src/components/MoviesAndTvView';
 import { MyListView } from '@/src/components/MyListView';
 import { PersonModal } from '@/src/components/PersonModal';
+import { ProfileIntroAnimation } from '@/src/components/ProfileIntroAnimation';
 import { ProfilePickerModal } from '@/src/components/ProfileSwitcher';
 import { SearchOverlay } from '@/src/components/SearchOverlay';
 import { SportsDirectoryPlayer } from '@/src/components/SportsDirectoryPlayer';
@@ -32,6 +33,7 @@ import {
   SHOWS_CATALOG,
   itemKey,
 } from '@/src/data/catalog';
+import { getProfileById } from '@/src/data/profiles';
 import { useLibrary } from '@/src/hooks/useLibrary';
 import {
   fetchAppConfig,
@@ -47,6 +49,7 @@ import type {
   MediaItem,
   MiniPlayerState,
   NavSection,
+  ProfileDefinition,
   RecentSportsEntry,
   RecentTvEntry,
   SportsDirectoryItem,
@@ -79,6 +82,7 @@ export default function App() {
   const [tasteStatsOpen, setTasteStatsOpen] = useState(false);
   const [profilePickerOpen, setProfilePickerOpen] = useState(false);
   const [pendingMoviesTvKind, setPendingMoviesTvKind] = useState<'all' | 'movie' | 'tv' | null>(null);
+  const [introProfile, setIntroProfile] = useState<ProfileDefinition | null>(null);
   const [matchTonightOpen, setMatchTonightOpen] = useState(false);
   const [playback, setPlayback] = useState<ActivePlayback | null>(null);
   const [searchOpen, setSearchOpen] = useState(false);
@@ -118,8 +122,10 @@ export default function App() {
     toggleReminder,
     removeReminder,
     continueWatching,
+    everyoneWatching,
     upsertProgress,
     removeProgress,
+    removeProfileProgress,
     clearAllProgress,
     getEpisodeProgress,
     getLatestTitleProgress,
@@ -338,7 +344,11 @@ export default function App() {
   const handleSelectSection = useCallback((section: NavSection, initialKind: 'all' | 'movie' | 'tv' = 'all') => {
     const bridge = getKinoDesktop();
     if (bridge && section !== 'tv') {
-      bridge.closeTvView();
+      if (bridge.hideTvView) {
+        void bridge.hideTvView();
+      } else {
+        bridge.closeTvView();
+      }
     }
     if (section === 'movies-tv') {
       setMoviesTvInitialKind(initialKind);
@@ -534,7 +544,9 @@ export default function App() {
         activeSection={activeSection}
         onSelectSection={(sec) => {
           if (sec === 'movies-tv') {
-            getKinoDesktop()?.closeTvView();
+            const bridge = getKinoDesktop();
+            if (bridge?.hideTvView) void bridge.hideTvView();
+            else bridge?.closeTvView();
             setPendingMoviesTvKind('all');
             setProfilePickerOpen(true);
             return;
@@ -542,7 +554,9 @@ export default function App() {
           handleSelectSection(sec, 'all');
         }}
         onOpenSearch={() => {
-          getKinoDesktop()?.closeTvView();
+          const bridge = getKinoDesktop();
+          if (bridge?.hideTvView) void bridge.hideTvView();
+          else bridge?.closeTvView();
           setSearchOpen(true);
         }}
         solid={desktopTvState.open}
@@ -611,12 +625,14 @@ export default function App() {
           <HomeHubView
             activeProfileName={activeProfile.name}
             continueWatching={continueWatching}
+            everyoneWatching={everyoneWatching}
             watchlist={watchlist}
             recentSports={recentSports}
             recentTv={recentTv}
             onNavigate={handleSelectSection}
             onResumeEntry={handleResumeEntry}
             onRemoveProgress={removeProgress}
+            onRemoveProfileProgress={removeProfileProgress}
             onPlayMedia={(item) => handlePlay(item)}
             onSelectMedia={setSelectedItem}
             onOpenRecentSports={handleOpenRecentSports}
@@ -854,16 +870,27 @@ export default function App() {
         }
         onSelect={(id) => {
           switchProfile(id);
+          const picked = getProfileById(id);
           if (pendingMoviesTvKind) {
             const targetKind = pendingMoviesTvKind;
             setPendingMoviesTvKind(null);
+            setProfilePickerOpen(false);
             handleSelectSection('movies-tv', targetKind);
+            setIntroProfile(picked);
+          } else if (activeSection === 'movies-tv') {
+            setProfilePickerOpen(false);
+            setIntroProfile(picked);
           }
         }}
         onClose={() => {
           setPendingMoviesTvKind(null);
           setProfilePickerOpen(false);
         }}
+      />
+
+      <ProfileIntroAnimation
+        profile={introProfile}
+        onComplete={() => setIntroProfile(null)}
       />
 
       <MatchTonightModal

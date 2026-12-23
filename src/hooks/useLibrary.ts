@@ -45,7 +45,18 @@ const DEFAULT_PREFERENCES: PlayerPreferences = {
   resumeFromSaved: true,
   blockPlayerPopups: true,
   autoSwitchReminders: true,
+  movieTvProvider: 'vidfast',
+  vidfastServer: '',
+  subtitleLang: 'en',
 };
+
+export interface EveryoneWatchingEntry extends WatchProgressEntry {
+  profileId: ProfileId;
+  profileName: string;
+  profileInitials: string;
+  profileAvatarUrl?: string;
+  profileTone: [string, string];
+}
 
 export type SyncStatus = 'local' | 'syncing' | 'synced' | 'error';
 
@@ -169,6 +180,9 @@ export function useLibrary() {
       resumeFromSaved: typeof stored.resumeFromSaved === 'boolean' ? stored.resumeFromSaved : true,
       blockPlayerPopups: typeof stored.blockPlayerPopups === 'boolean' ? stored.blockPlayerPopups : true,
       autoSwitchReminders: typeof stored.autoSwitchReminders === 'boolean' ? stored.autoSwitchReminders : true,
+      movieTvProvider: stored.movieTvProvider === 'anthra' ? 'anthra' : 'vidfast',
+      vidfastServer: typeof stored.vidfastServer === 'string' ? stored.vidfastServer : '',
+      subtitleLang: typeof stored.subtitleLang === 'string' && stored.subtitleLang.trim() ? stored.subtitleLang.trim().toLowerCase() : 'en',
     };
   });
 
@@ -697,6 +711,30 @@ export function useLibrary() {
     [cloudUser, activeProfileId],
   );
 
+  const removeProfileProgress = useCallback(
+    (profileId: ProfileId, key: string) => {
+      if (profileId === activeProfileId) {
+        removeProgress(key);
+        return;
+      }
+      const existing =
+        cloudProgressCacheRef.current[profileId] ??
+        readStorage<Record<string, WatchProgressEntry>>(profileKey(profileId, 'progress'), {});
+      if (!existing[key]) return;
+      const next = { ...existing };
+      delete next[key];
+      cloudProgressCacheRef.current[profileId] = next;
+      writeStorage(profileKey(profileId, 'progress'), next);
+      setLibraryRevision((r) => r + 1);
+      if (cloudUser) {
+        void deleteProgressEntry(cloudUser.uid, profileId, key).catch(() =>
+          setSyncStatus('error'),
+        );
+      }
+    },
+    [activeProfileId, removeProgress, cloudUser],
+  );
+
   const markSeasonWatched = useCallback(
     (item: MediaItem, season: number, episodeCount: number, episodeTitles?: string[]) => {
       const safeCount = Math.max(1, Math.min(100, Math.floor(episodeCount)));
@@ -790,6 +828,43 @@ export function useLibrary() {
     [progressMap],
   );
 
+  const everyoneWatching = useMemo<EveryoneWatchingEntry[]>(() => {
+    const combined: EveryoneWatchingEntry[] = [];
+    for (const p of PROFILES) {
+      const map =
+        p.id === activeProfileId
+          ? progressMap
+          : (cloudProgressCacheRef.current[p.id] ??
+              readStorage<Record<string, WatchProgressEntry>>(profileKey(p.id, 'progress'), {}));
+
+      const latestPerTitle = Object.values(map)
+        .filter((entry) => entry.position >= 5 || entry.completed)
+        .reduce<WatchProgressEntry[]>((acc, entry) => {
+          const existingIdx = acc.findIndex((x) => x.kind === entry.kind && x.id === entry.id);
+          if (existingIdx === -1) {
+            acc.push(entry);
+          } else if (entry.updatedAt > acc[existingIdx].updatedAt) {
+            acc[existingIdx] = entry;
+          }
+          return acc;
+        }, [])
+        .sort((a, b) => b.updatedAt - a.updatedAt)
+        .slice(0, 4);
+
+      for (const entry of latestPerTitle) {
+        combined.push({
+          ...entry,
+          profileId: p.id,
+          profileName: p.name,
+          profileInitials: p.initials,
+          profileAvatarUrl: p.avatarUrl,
+          profileTone: p.tone,
+        });
+      }
+    }
+    return combined.sort((a, b) => b.updatedAt - a.updatedAt);
+  }, [activeProfileId, progressMap, libraryRevision]);
+
   const updatePreferences = useCallback((patch: Partial<PlayerPreferences>) => {
     setPreferences((prev) => {
       const nextHex =
@@ -860,9 +935,11 @@ export function useLibrary() {
     removeReminder,
     progressMap,
     continueWatching,
+    everyoneWatching,
     upsertProgress,
     markSeasonWatched,
     removeProgress,
+    removeProfileProgress,
     clearAllProgress,
     getEpisodeProgress,
     getLatestTitleProgress,

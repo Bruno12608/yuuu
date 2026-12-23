@@ -60,7 +60,7 @@ export function buildAnthraUrl(options: {
 }
 
 export function buildAnthraIframeSnippet(url: string, title: string): string {
-  const escapedTitle = `Kino player — ${title.trim() || 'Anthra'}`
+  const escapedTitle = `IkBetaalJustNiksNET player — ${title.trim() || 'Anthra'}`
     .replaceAll('&', '&amp;')
     .replaceAll('"', '&quot;')
     .replaceAll('<', '&lt;')

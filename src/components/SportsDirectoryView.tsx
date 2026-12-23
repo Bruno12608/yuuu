@@ -1,24 +1,37 @@
 import {
+  Check,
   ChevronLeft,
   ChevronRight,
+  Copy,
+  ExternalLink,
   Play,
   Plus,
+  Radio,
   RefreshCw,
   Search,
+  Shield,
   Trash2,
   Upload,
 } from 'lucide-react';
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { AnimatedTabs } from '@/src/components/ui/animated-tabs';
 import { SpotlightCard } from '@/src/components/ui/spotlight';
 import { formatMatchTime } from '@/src/data/sports';
-import { fetchSportsDirectory } from '@/src/lib/api';
+import {
+  fetchIptvSportsChannels,
+  fetchSportsDirectory,
+  readCachedIptvSports,
+  readCachedSportsDirectory,
+} from '@/src/lib/api';
 import { isValidStreamUrl, parseM3uPlaylist } from '@/src/lib/m3u';
 import type {
   CustomStream,
+  IptvSportsChannel,
   SportsDirectoryItem,
   SportsProviderId,
 } from '@/src/types/media';
+
+const UBLOCK_SPORTS_FILTER = 'strmfree.st,streamer.st,offside.st##+js(no-window-open-if)';
 
 interface SportsDirectoryViewProps {
   onWatchItem: (item: SportsDirectoryItem, allItems: SportsDirectoryItem[]) => void;
@@ -35,6 +48,7 @@ function TeamLogo({ url, name }: { url: string | null; name: string }) {
       src={url}
       alt={name}
       loading="lazy"
+      decoding="async"
       referrerPolicy="no-referrer"
       onError={() => setFailed(true)}
       className="w-7 h-7 object-contain shrink-0 drop-shadow-sm"
@@ -42,7 +56,7 @@ function TeamLogo({ url, name }: { url: string | null; name: string }) {
   );
 }
 
-function BroadcastCard({
+const BroadcastCard = memo(function BroadcastCard({
   item,
   onClick,
 }: {
@@ -82,6 +96,7 @@ function BroadcastCard({
           alt=""
           aria-hidden="true"
           loading="lazy"
+          decoding="async"
           referrerPolicy="no-referrer"
           onError={() => setPosterFailed(true)}
           className="absolute inset-0 w-full h-full object-cover object-center opacity-70 group-hover:opacity-85 group-hover:scale-[1.03] transition-all duration-300"
@@ -137,15 +152,84 @@ function BroadcastCard({
     </article>
     </SpotlightCard>
   );
-}
+});
+
+const IptvChannelCard = memo(function IptvChannelCard({
+  channel,
+  onClick,
+}: {
+  channel: IptvSportsChannel;
+  onClick: () => void;
+}) {
+  const [logoFailed, setLogoFailed] = useState(false);
+  const showLogo = Boolean(channel.logoUrl && !logoFailed);
+  const initials = channel.name
+    .split(/\s+/)
+    .filter(Boolean)
+    .slice(0, 2)
+    .map((w) => w[0])
+    .join('')
+    .toUpperCase() || 'TV';
+
+  return (
+    <button
+      type="button"
+      onClick={onClick}
+      className="group kino-panel p-3.5 rounded-xl hover:bg-[#171A23] hover:border-white/[0.16] transition-all flex items-center gap-3 text-left cursor-pointer w-full"
+    >
+      <div className="w-11 h-11 rounded-lg bg-[#0A0C12] border border-white/[0.08] flex items-center justify-center shrink-0 overflow-hidden">
+        {showLogo ? (
+          <img
+            src={channel.logoUrl || ''}
+            alt=""
+            aria-hidden="true"
+            loading="lazy"
+            decoding="async"
+            referrerPolicy="no-referrer"
+            onError={() => setLogoFailed(true)}
+            className="w-8 h-8 object-contain"
+          />
+        ) : (
+          <span className="text-[11px] font-mono font-semibold text-[#8A93A2]">{initials}</span>
+        )}
+      </div>
+      <div className="min-w-0 flex-1">
+        <p className="text-sm font-medium text-[#F5F6F8] truncate group-hover:text-white">
+          {channel.name}
+        </p>
+        <p className="text-[11px] text-[#8A93A2] truncate flex items-center gap-1.5">
+          <span className="font-mono text-emerald-300/90">HLS</span>
+          <span aria-hidden="true">·</span>
+          <span className="truncate">{channel.not247 ? 'Event feed' : '24/7'}</span>
+        </p>
+      </div>
+      <span className="w-8 h-8 rounded-full bg-white/[0.06] group-hover:bg-[#F5F6F8] group-hover:text-[#07080B] text-[#C5CBD6] flex items-center justify-center shrink-0 transition-colors">
+        <Play className="w-3.5 h-3.5 fill-current ml-0.5" aria-hidden="true" />
+      </span>
+    </button>
+  );
+});
+
+const INITIAL_VISIBLE_COUNT = 36;
+const INITIAL_IPTV_COUNT = 24;
 
 export function SportsDirectoryView({
   onWatchItem,
   onWatchCustomStream,
 }: SportsDirectoryViewProps) {
-  const [items, setItems] = useState<SportsDirectoryItem[]>([]);
-  const [loading, setLoading] = useState(true);
+  const [items, setItems] = useState<SportsDirectoryItem[]>(() => readCachedSportsDirectory()?.items ?? []);
+  const [loading, setLoading] = useState<boolean>(() => (readCachedSportsDirectory()?.items.length ?? 0) === 0);
+  const [visibleLimit, setVisibleLimit] = useState(INITIAL_VISIBLE_COUNT);
   const [refreshing, setRefreshing] = useState(false);
+  const [iptvChannels, setIptvChannels] = useState<IptvSportsChannel[]>(
+    () => readCachedIptvSports()?.channels ?? [],
+  );
+  const [iptvLoading, setIptvLoading] = useState<boolean>(
+    () => (readCachedIptvSports()?.channels.length ?? 0) === 0,
+  );
+  const [iptvSearch, setIptvSearch] = useState('');
+  const [iptvVisibleLimit, setIptvVisibleLimit] = useState(INITIAL_IPTV_COUNT);
+  const [copiedFilter, setCopiedFilter] = useState(false);
   const [heroIndex, setHeroIndex] = useState(0);
   const [heroPaused, setHeroPaused] = useState(false);
   const [categoryFilter, setCategoryFilter] = useState<string>('all');
@@ -190,11 +274,29 @@ export function SportsDirectoryView({
     }
   }, []);
 
+  const loadIptv = useCallback(async () => {
+    try {
+      const res = await fetchIptvSportsChannels();
+      setIptvChannels(res.channels);
+    } finally {
+      setIptvLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    setVisibleLimit(INITIAL_VISIBLE_COUNT);
+  }, [categoryFilter, providerFilter, searchQuery]);
+
+  useEffect(() => {
+    setIptvVisibleLimit(INITIAL_IPTV_COUNT);
+  }, [iptvSearch]);
+
   useEffect(() => {
     loadDirectory(false);
+    loadIptv();
     const interval = window.setInterval(() => loadDirectory(false), 60_000);
     return () => window.clearInterval(interval);
-  }, [loadDirectory]);
+  }, [loadDirectory, loadIptv]);
 
   const heroItems = useMemo(() => {
     const withPosters = items.filter((i) => i.posterUrl && i.status === 'live');
@@ -265,6 +367,34 @@ export function SportsDirectoryView({
     [items],
   );
 
+  const filteredIptvChannels = useMemo(() => {
+    const q = iptvSearch.trim().toLowerCase();
+    if (!q) return iptvChannels;
+    return iptvChannels.filter(
+      (ch) => ch.name.toLowerCase().includes(q) || ch.group.toLowerCase().includes(q),
+    );
+  }, [iptvChannels, iptvSearch]);
+
+  const standaloneKinoUrl = useMemo(() => {
+    try {
+      const url = new URL(window.location.href);
+      url.hash = 'sports';
+      return url.toString();
+    } catch {
+      return '#sports';
+    }
+  }, []);
+
+  const handleCopyUblockFilter = useCallback(async () => {
+    try {
+      await navigator.clipboard.writeText(UBLOCK_SPORTS_FILTER);
+      setCopiedFilter(true);
+      window.setTimeout(() => setCopiedFilter(false), 2200);
+    } catch {
+      setCopiedFilter(false);
+    }
+  }, []);
+
   const handleAddStream = (e: React.FormEvent) => {
     e.preventDefault();
     setStreamError(null);
@@ -333,6 +463,8 @@ export function SportsDirectoryView({
                 src={activeHero.posterUrl}
                 alt={activeHero.title}
                 loading="eager"
+                fetchPriority="high"
+                decoding="async"
                 referrerPolicy="no-referrer"
                 className="w-full h-full object-cover object-center"
               />
@@ -384,8 +516,8 @@ export function SportsDirectoryView({
 
                 <p className="text-sm md:text-base text-[#D1D6E0]/85 max-w-xl">
                   {activeHero.sources.length > 1
-                    ? `${activeHero.sources.length} stream sources ready in Kino's Broadcast Directory.`
-                    : `Watch live right inside Kino's Broadcast Directory.`}
+                    ? `${activeHero.sources.length} stream sources ready in IkBetaalJustNiksNET's Broadcast Directory.`
+                    : `Watch live right inside IkBetaalJustNiksNET's Broadcast Directory.`}
                 </p>
 
                 <div className="flex flex-wrap items-center gap-3 pt-2">
@@ -464,7 +596,7 @@ export function SportsDirectoryView({
         </div>
       </section>
 
-      {/* Broadcast Directory Grid (FreeF1 Other Streams layout in Kino's look) */}
+      {/* Broadcast Directory Grid (FreeF1 Other Streams layout in IkBetaalJustNiksNET's look) */}
       <section
         ref={directoryRef}
         id="broadcast-directory"
@@ -570,14 +702,152 @@ export function SportsDirectoryView({
             </p>
           </div>
         ) : (
-          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-4 md:gap-5">
-            {filteredItems.slice(0, 72).map((item) => (
-              <BroadcastCard
-                key={item.id}
-                item={item}
-                onClick={() => onWatchItem(item, items)}
-              />
+          <div className="space-y-6">
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-4 md:gap-5">
+              {filteredItems.slice(0, visibleLimit).map((item) => (
+                <BroadcastCard
+                  key={item.id}
+                  item={item}
+                  onClick={() => onWatchItem(item, items)}
+                />
+              ))}
+            </div>
+            {filteredItems.length > visibleLimit && (
+              <div className="flex justify-center pt-1">
+                <button
+                  type="button"
+                  onClick={() => setVisibleLimit((n) => n + 36)}
+                  className="kino-btn-glass px-6 py-2.5 rounded-full text-sm font-medium text-[#F5F6F8] cursor-pointer"
+                >
+                  Show more ({filteredItems.length - visibleLimit} remaining)
+                </button>
+              </div>
+            )}
+          </div>
+        )}
+      </section>
+
+      {/* No-Sandbox Tips & uBlock Quick-Fix */}
+      <section className="max-w-[1440px] mx-auto px-5 md:px-10">
+        <div className="kino-panel rounded-2xl p-5 md:p-6 flex flex-col lg:flex-row lg:items-center justify-between gap-5 border border-white/[0.08]">
+          <div className="space-y-2 max-w-3xl">
+            <div className="flex items-center gap-2 text-sm font-semibold text-[#F5F6F8]">
+              <Shield className="w-4 h-4 text-emerald-300 shrink-0" aria-hidden="true" />
+              <span>No-Sandbox Tips &amp; uBlock Quick-Fix</span>
+            </div>
+            <p className="text-xs md:text-sm text-[#A1A8B6] leading-relaxed">
+              Some embed sites refuse playback inside preview frames. Use the{' '}
+              <span className="text-[#F5F6F8]">Direct HLS Sports</span> channels below for zero-iframe playback with AirPlay, open IkBetaalJustNiksNET in its own tab or IkBetaalJustNiksNET Desktop (<span className="text-[#F5F6F8]">Native shield</span>), or add this filter in uBlock Origin (<span className="text-[#D1D6E0]">Dashboard → Filter lists → Purge &amp; Update</span> for the latest quick-fixes).
+            </p>
+            <code className="block w-full sm:w-fit text-[11px] font-mono text-emerald-200 bg-[#07080B] border border-white/[0.08] rounded-lg px-3 py-1.5 break-all">
+              {UBLOCK_SPORTS_FILTER}
+            </code>
+          </div>
+          <div className="flex flex-wrap items-center gap-2.5 shrink-0">
+            <button
+              type="button"
+              onClick={() => void handleCopyUblockFilter()}
+              className="kino-btn-glass inline-flex items-center gap-1.5 px-4 py-2 rounded-full text-xs font-medium whitespace-nowrap cursor-pointer"
+            >
+              {copiedFilter ? (
+                <>
+                  <Check className="w-3.5 h-3.5 text-emerald-300" aria-hidden="true" />
+                  <span>Copied filter</span>
+                </>
+              ) : (
+                <>
+                  <Copy className="w-3.5 h-3.5" aria-hidden="true" />
+                  <span>Copy uBlock filter</span>
+                </>
+              )}
+            </button>
+            <a
+              href={standaloneKinoUrl}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="kino-btn-primary inline-flex items-center gap-1.5 px-4 py-2 rounded-full text-xs font-semibold whitespace-nowrap"
+            >
+              <ExternalLink className="w-3.5 h-3.5" aria-hidden="true" />
+              <span>Open IkBetaalJustNiksNET Full Tab</span>
+            </a>
+          </div>
+        </div>
+      </section>
+
+      {/* Direct HLS Sports Channels (iptv-org — zero iframes, no sandbox, AirPlay ready) */}
+      <section className="max-w-[1440px] mx-auto px-5 md:px-10 space-y-5 pt-2">
+        <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4 border-b border-white/[0.08] pb-4">
+          <div className="space-y-1">
+            <div className="flex items-center gap-2.5">
+              <Radio className="w-4 h-4 text-emerald-300 shrink-0" aria-hidden="true" />
+              <h2 className="font-display text-xl md:text-2xl font-semibold tracking-tight text-[#F5F6F8]">
+                Direct HLS Sports
+              </h2>
+            </div>
+            <p className="text-xs text-[#8A93A2]">
+              No sandbox · Zero iframes · AirPlay ready — {filteredIptvChannels.length} public .m3u8 channels via iptv-org
+            </p>
+          </div>
+          <div className="relative w-full sm:w-64">
+            <Search
+              className="w-4 h-4 text-[#707887] absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none"
+              aria-hidden="true"
+            />
+            <input
+              type="search"
+              value={iptvSearch}
+              onChange={(e) => setIptvSearch(e.target.value)}
+              placeholder="Search HLS channels..."
+              aria-label="Search direct HLS sports channels"
+              className="kino-input w-full pl-10 pr-4 py-2 rounded-full text-sm text-[#F5F6F8] placeholder:text-[#707887]"
+            />
+          </div>
+        </div>
+
+        {iptvLoading ? (
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-3">
+            {Array.from({ length: 8 }).map((_, i) => (
+              <div key={i} className="h-[72px] rounded-xl bg-[#111319] animate-pulse" />
             ))}
+          </div>
+        ) : filteredIptvChannels.length === 0 ? (
+          <div className="py-10 rounded-xl bg-[#111319] border border-white/[0.06] text-center space-y-1">
+            <p className="text-sm font-medium text-[#F5F6F8]">No matching HLS channels</p>
+            <p className="text-xs text-[#8A93A2]">Try a different channel name or clear the search box.</p>
+          </div>
+        ) : (
+          <div className="space-y-5">
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-3">
+              {filteredIptvChannels.slice(0, iptvVisibleLimit).map((ch) => (
+                <IptvChannelCard
+                  key={ch.id}
+                  channel={ch}
+                  onClick={() =>
+                    onWatchCustomStream(
+                      {
+                        id: ch.id,
+                        name: ch.name,
+                        category: ch.group || 'Sports HLS',
+                        url: ch.url,
+                        addedAt: Date.now(),
+                      },
+                      items,
+                    )
+                  }
+                />
+              ))}
+            </div>
+            {filteredIptvChannels.length > iptvVisibleLimit && (
+              <div className="flex justify-center">
+                <button
+                  type="button"
+                  onClick={() => setIptvVisibleLimit((n) => n + 24)}
+                  className="kino-btn-glass px-5 py-2 rounded-full text-xs font-medium text-[#F5F6F8] cursor-pointer"
+                >
+                  Show more ({filteredIptvChannels.length - iptvVisibleLimit} remaining)
+                </button>
+              </div>
+            )}
           </div>
         )}
       </section>
@@ -590,7 +860,7 @@ export function SportsDirectoryView({
               My Direct Streams
             </h2>
             <p className="text-xs text-[#8A93A2]">
-              Play any direct .m3u8 / .mp4 link or M3U playlist natively inside Kino with zero iframes.
+              Play any direct .m3u8 / .mp4 link or M3U playlist natively inside IkBetaalJustNiksNET with zero iframes.
             </p>
           </div>
 

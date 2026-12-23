@@ -330,6 +330,9 @@ export async function saveUserPreferences(
     resumeFromSaved: Boolean(prefs.resumeFromSaved),
     blockPlayerPopups: Boolean(prefs.blockPlayerPopups),
     autoSwitchReminders: Boolean(prefs.autoSwitchReminders),
+    movieTvProvider: prefs.movieTvProvider === 'anthra' ? 'anthra' : 'vidfast',
+    vidfastServer: typeof prefs.vidfastServer === 'string' ? prefs.vidfastServer : '',
+    subtitleLang: typeof prefs.subtitleLang === 'string' ? prefs.subtitleLang : 'en',
     activeProfileId,
     updatedAt: serverTimestamp(),
   };
@@ -366,6 +369,9 @@ export async function loadUserPreferences(uid: string): Promise<{
         resumeFromSaved: typeof data.resumeFromSaved === 'boolean' ? data.resumeFromSaved : true,
         blockPlayerPopups: typeof data.blockPlayerPopups === 'boolean' ? data.blockPlayerPopups : true,
         autoSwitchReminders: typeof data.autoSwitchReminders === 'boolean' ? data.autoSwitchReminders : true,
+        movieTvProvider: data.movieTvProvider === 'anthra' ? 'anthra' : 'vidfast',
+        vidfastServer: typeof data.vidfastServer === 'string' ? data.vidfastServer : '',
+        subtitleLang: typeof data.subtitleLang === 'string' && data.subtitleLang.trim() ? data.subtitleLang : 'en',
       },
       activeProfileId: typeof data.activeProfileId === 'string'
         ? (data.activeProfileId as ProfileId)

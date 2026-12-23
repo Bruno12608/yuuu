@@ -1,5 +1,7 @@
 import {
   ArrowLeft,
+  Check,
+  Copy,
   ExternalLink,
   Play,
   Plus,
@@ -66,13 +68,24 @@ export function SportsPlayer({
   const [reloadNonce, setReloadNonce] = useState(0);
   const [selectedSourceIdx, setSelectedSourceIdx] = useState(0);
   const [muted, setMuted] = useState(false);
-  const [blockPopups, setBlockPopups] = useState(true);
+  const [blockPopups, setBlockPopups] = useState(false);
   const useSandbox = Boolean(blockPopups && !desktopBridge);
   const [isNestedFrame] = useState<boolean>(() => detectNestedFrame());
   const [showDirectForm, setShowDirectForm] = useState(false);
   const [directUrl, setDirectUrl] = useState('');
   const [directName, setDirectName] = useState('');
   const [directError, setDirectError] = useState<string | null>(null);
+  const [copiedFilter, setCopiedFilter] = useState(false);
+
+  const handleCopyUblockFilter = async () => {
+    try {
+      await navigator.clipboard.writeText('strmfree.st,streamer.st,offside.st##+js(no-window-open-if)');
+      setCopiedFilter(true);
+      window.setTimeout(() => setCopiedFilter(false), 2200);
+    } catch {
+      setCopiedFilter(false);
+    }
+  };
 
   useEffect(() => {
     setSelectedSourceIdx(0);
@@ -264,11 +277,12 @@ export function SportsPlayer({
               <button
                 type="button"
                 onClick={() => void desktopBridge.openTvView(embedUrl, { theater: false })}
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full text-xs font-medium whitespace-nowrap shrink-0 bg-white/[0.1] hover:bg-white/[0.18] text-[#F5F6F8] transition-colors cursor-pointer"
-                title="Open directly inside Kino Desktop's ad-blocked built-in browser"
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full text-xs font-semibold whitespace-nowrap shrink-0 bg-emerald-500/20 hover:bg-emerald-500/30 border border-emerald-400/40 text-emerald-100 transition-colors cursor-pointer"
+                title="Open top-level inside IkBetaalJustNiksNET Desktop's ad-blocked browser (zero sandbox detection)"
               >
-                <Tv className="w-3.5 h-3.5" aria-hidden="true" />
-                <span className="hidden sm:inline">Built-in browser</span>
+                <Shield className="w-3.5 h-3.5" aria-hidden="true" />
+                <span className="hidden sm:inline">Native shield (No sandbox)</span>
+                <span className="sm:hidden">No sandbox</span>
               </button>
             )}
 
@@ -287,7 +301,7 @@ export function SportsPlayer({
                 }`}
                 title={
                   desktopBridge
-                    ? 'Popups & redirects blocked natively by Kino Desktop'
+                    ? 'Popups & redirects blocked natively by IkBetaalJustNiksNET Desktop'
                     : blockPopups
                       ? 'Ad popups, new tabs & redirects are blocked (click to turn off if a stream refuses to play)'
                       : 'Popup blocker is off — click to block ad tabs & redirects'
@@ -312,8 +326,8 @@ export function SportsPlayer({
               href={standaloneKinoUrl}
               target="_blank"
               rel="noopener noreferrer"
-              title="Open Kino in a standalone tab"
-              aria-label="Open Kino in a standalone tab"
+              title="Open IkBetaalJustNiksNET in a standalone tab"
+              aria-label="Open IkBetaalJustNiksNET in a standalone tab"
               className="w-9 h-9 rounded-full bg-white/[0.08] hover:bg-white/[0.16] flex items-center justify-center text-[#F5F6F8] transition-colors"
             >
               <ExternalLink className="w-4 h-4" aria-hidden="true" />
@@ -327,7 +341,7 @@ export function SportsPlayer({
         {/* Source Switcher (when match has multiple broadcast sources) */}
         {!customStream && sources.length > 0 && (
           <div className="flex items-center gap-2 overflow-x-auto no-scrollbar pb-1">
-            <span className="text-xs text-[#707887] mr-1 shrink-0">Sources</span>
+            <span className="text-xs text-[#707887] mr-1 shrink-0">Servers</span>
             {sources.map((src, idx) => {
               const active = idx === selectedSourceIdx;
               return (
@@ -391,9 +405,26 @@ export function SportsPlayer({
         {isNestedFrame && !customStream && embedUrl && (
           <div className="rounded-2xl bg-[#111319] border border-white/[0.1] p-4 md:px-5 flex flex-col md:flex-row md:items-center justify-between gap-4">
             <p className="text-xs md:text-sm text-[#C5CBD6] leading-relaxed">
-              Popups and redirects are blocked inside Kino&apos;s player. If <span className="text-[#F5F6F8] font-medium">offside.st</span> refuses to play while sandboxed, use a direct <span className="text-[#F5F6F8] font-medium">.m3u8</span> feed for ad-free playback right inside Kino.
+              This preview wraps IkBetaalJustNiksNET in an extra frame, which can trigger sandbox checks on <span className="text-[#F5F6F8] font-medium">offside.st</span>. Open IkBetaalJustNiksNET in its own tab, use a direct <span className="text-[#F5F6F8] font-medium">.m3u8</span> feed, or copy the uBlock filter.
             </p>
-            <div className="flex items-center gap-2 shrink-0">
+            <div className="flex flex-wrap items-center gap-2 shrink-0">
+              <button
+                type="button"
+                onClick={() => void handleCopyUblockFilter()}
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-full bg-white/[0.08] hover:bg-white/[0.16] text-xs font-medium text-[#F5F6F8] transition-colors whitespace-nowrap cursor-pointer"
+              >
+                {copiedFilter ? (
+                  <>
+                    <Check className="w-3.5 h-3.5 text-emerald-300" aria-hidden="true" />
+                    <span>Copied</span>
+                  </>
+                ) : (
+                  <>
+                    <Copy className="w-3.5 h-3.5" aria-hidden="true" />
+                    <span>Copy uBlock filter</span>
+                  </>
+                )}
+              </button>
               <button
                 type="button"
                 onClick={() => setShowDirectForm(true)}
@@ -408,7 +439,7 @@ export function SportsPlayer({
                 className="inline-flex items-center gap-1.5 px-4 py-2 rounded-full bg-[#F5F6F8] text-[#07080B] text-xs font-semibold hover:bg-white transition-colors whitespace-nowrap"
               >
                 <ExternalLink className="w-3.5 h-3.5" aria-hidden="true" />
-                <span>Open Kino Full Tab</span>
+                <span>Open IkBetaalJustNiksNET Full Tab</span>
               </a>
             </div>
           </div>
@@ -482,7 +513,7 @@ export function SportsPlayer({
           )}
         </div>
 
-        {/* Switch to another live match inside Kino */}
+        {/* Switch to another live match inside IkBetaalJustNiksNET */}
         {otherLiveMatches.length > 0 && (
           <section className="space-y-3 pt-3">
             <h3 className="font-display text-base font-semibold text-[#F5F6F8]">
