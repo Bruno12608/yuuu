@@ -171,16 +171,16 @@ export function SettingsScreen({
 
       {/* Backend Server URL */}
       <View style={styles.panel}>
-        <Text style={styles.panelTitle}>Backend Server URL</Text>
+        <Text style={styles.panelTitle}>Backend Server URL (Optional)</Text>
         <Text style={styles.cardSub}>
-          Used for Discover, Search, TV Gids, Sports Directory, and HLS Proxy.
+          Leave blank for direct standalone mode. Add your published server URL for full hourly XMLTV TV Gids schedules and HLS proxy.
         </Text>
         <TextInput
           value={urlDraft}
           onChangeText={setUrlDraft}
           autoCapitalize="none"
           autoCorrect={false}
-          placeholder="https://your-app.run.app"
+          placeholder="Optional — leave blank for standalone mode"
           placeholderTextColor={COLORS.textMuted}
           style={styles.input}
         />

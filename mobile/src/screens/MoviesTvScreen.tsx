@@ -147,7 +147,7 @@ export function MoviesTvScreen({
         <View style={styles.center}>
           <Text style={styles.emptyTitle}>No titles found</Text>
           <Text style={styles.emptySub}>
-            Check your server URL in Settings or try another search.
+            No titles found right now. Try another search or pull again.
           </Text>
         </View>
       ) : (

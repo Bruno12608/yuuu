@@ -26,14 +26,15 @@ npx expo start
 
 Scan the QR code with your phone. *(Note: background PiP and native video quirks work best in a standalone EAS build below.)*
 
-## 3. Point to Your Live Backend URL
+## 3. Server URL (Optional — Works Standalone!)
 
-The mobile app fetches the movie catalog, sports directory, IPTV channels, TV Gids, and HLS proxy from your web app server.
+The mobile app now works **directly on your iPhone with no server running**: it fetches movies & TV (Cinemeta), live sports (PPV, StreamFree, Offside, 500+ IPTV channels), and Belgian live TV channels straight from the phone.
 
-1. Publish/deploy the main web app (so the backend stays online 24/7).
-2. In the mobile app, open **My List → Backend Server URL**, paste your published URL, and tap **Save & Test**.
+If you also want the **full hourly XMLTV TV Gids schedule**, TMDB extras, and the server HLS proxy:
+1. Publish/deploy the main web app so it stays online 24/7.
+2. In the mobile app, open **My List → Backend Server URL**, paste your public `https://...` URL, and tap **Save & Test**.
 
-You can also bake it into builds by setting `EXPO_PUBLIC_API_URL` or editing `extra.apiUrl` inside `app.json`.
+You can also bake it into builds by editing `extra.apiUrl` inside `app.json`.
 
 ---
 

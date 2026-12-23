@@ -318,7 +318,7 @@ export function TvScreen({
             <View style={styles.emptyBox}>
               <Text style={styles.emptyTitle}>TV Gids unavailable</Text>
               <Text style={styles.emptySub}>
-                Make sure your server URL in Settings is reachable, or use Live Channels above.
+                No matching shows found. Use Live Channels above or try another search.
               </Text>
             </View>
           ) : (
